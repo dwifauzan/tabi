@@ -21,7 +21,7 @@ Screen {
 #brand { width: 1fr; color: $rose; text-style: bold; }
 #masthead-title { width: 1fr; text-align: center; color: $muted; }
 #demo-label { width: 1fr; text-align: right; color: $rose; }
-#navigation {
+.navigation {
     height: 1;
     margin: 1 1;
     padding: 0 1;
@@ -29,10 +29,9 @@ Screen {
     color: $sage;
     text-style: bold;
 }
-#navigation Label { width: auto; margin-right: 2; }
-#open-sources, #back-discover { height: 1; border: none; color: $sage; }
-#navigation #open-sources { width: auto; background: $surface; color: $muted; text-style: none; }
-#navigation #open-sources:hover, #navigation #open-sources:focus { background: $selected; color: $sage; }
+.navigation Label { width: auto; margin-right: 1; }
+.navigation Button { height: 1; min-width: 0; width: auto; border: none; background: $surface; color: $muted; text-style: none; }
+.navigation Button:hover, .navigation Button:focus { background: $selected; color: $sage; }
 #workspace { height: 1fr; padding: 0 1; }
 .pane { height: 1fr; border: solid $border; }
 .pane:focus-within { border: solid $sage; }
@@ -41,6 +40,9 @@ Screen {
 #details { width: 34; margin-left: 1; padding: 0 1; background: $surface; }
 .section-title { color: $sage; text-style: bold; margin: 1 0; }
 #target-list, #listing-details { height: auto; }
+#listing-actions { height: 3; margin-bottom: 1; }
+#listing-actions Button { margin-right: 1; }
+#open-original { margin-top: 1; }
 #edit-targets { margin-top: 1; }
 
 Button {
@@ -69,10 +71,12 @@ DataTable > .datatable--cursor { background: $selected; color: $sage; text-style
 #crawl-status { height: 3; margin: 1 1 0 1; border: solid $border; background: $surface; }
 #crawl-label { width: auto; padding: 0 1; color: $amber; }
 #crawl-progress { width: 1fr; color: $muted; text-overflow: ellipsis; text-wrap: nowrap; }
+#crawl-meter { width: 24; margin-right: 1; }
 Footer { background: $background; color: $muted; }
 
 Screen.compact #filters, Screen.compact #details, Screen.compact #masthead-title { display: none; }
-Screen.compact #navigation { margin-top: 0; }
+Screen.compact .navigation { margin-top: 0; }
+Screen.compact #crawl-meter { display: none; }
 Screen.compact #crawl-status { margin-top: 0; }
 
 ModalScreen { align: center middle; background: #101617 78%; }
@@ -86,8 +90,9 @@ ModalScreen { align: center middle; background: #101617 78%; }
     padding: 1 2;
 }
 .dialog-title { color: $sage; text-style: bold; margin-bottom: 1; }
-#target-options { height: 8; }
+#target-options { height: 12; }
 #target-options Vertical { width: 1fr; padding-right: 1; }
+#country-search { margin: 0; }
 SelectionList { height: 6; background: $background; color: $text; border: solid $border; }
 SelectionList:focus { border: solid $sage; }
 SelectionList > .option-list--option-highlighted { background: $selected; color: $sage; }
@@ -128,3 +133,8 @@ Sources.compact-sources #source-list { margin-right: 0; }
 Sources.compact-sources #source-form { display: none; }
 Sources.compact-sources.show-feed-form #source-list { display: none; }
 Sources.compact-sources.show-feed-form #source-form { display: block; }
+
+.tracking-page { background: $background; align: left top; }
+.page-title { height: 2; margin: 0 1; color: $sage; text-style: bold; }
+#tracked-table { height: 1fr; margin: 0 1; }
+#tracking-summary { height: auto; margin: 0 1; color: $muted; }

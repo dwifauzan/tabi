@@ -14,21 +14,28 @@ from textual.events import Resize
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.timer import Timer
-from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, RadioButton, RadioSet, SelectionList, Static, TextArea
+from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
+from .applications import Applications
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
+from .navigation import Navigation
+from .rss import RSSCrawler, public_url, rss_listing_link
 from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
 from .state import load_state, save_state
 
 
-STAGES = ("Saved", "Preparing Docs")
+STAGES = ("Saved", "Preparing Docs", "Submitted")
 LIVE_SOURCES = {key: Source(key, feed.name, feed.origin + feed.entries[0], feed.country, feed.category)
                 for key, feed in LIVE_FEEDS.items()}
 
 
 def deadline_text(listing: Listing, pattern: str = "%d %b %Y") -> str:
     return date.fromisoformat(listing.deadline).strftime(pattern) if listing.deadline else "Unknown"
+
+
+def openable(source_id: str | None, url: str) -> bool:
+    return listing_link(source_id, url) or rss_listing_link(source_id, url)
 
 
 class LiveCrawlFinished(Message):
@@ -52,8 +59,16 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     text.append("Funding / pay\n", style="#e3b7ba")
     text.append(f"{listing.compensation}\n\n", style="bold #c4d8af")
     text.append(listing.description)
+    if listing.documents != "Check source":
+        completed = (tracked or {}).get("documents", [])
+        text.append("\n\nApplication checklist\n", style="#e3b7ba")
+        for raw in listing.documents.split(","):
+            document = raw.strip()
+            text.append(f"{'[x]' if document in completed else '[ ]'} {document}\n")
     if listing.url and listing.source_id in LIVE_FEEDS:
         text.append(f"\n\nSource: {LIVE_FEEDS[listing.source_id].name} · o opens listing", style="#b0bdb4")
+    elif listing.url:
+        text.append("\n\nSource: RSS / Atom · o opens listing", style="#b0bdb4")
     if tracked:
         text.append(f"\n\nApplication · {tracked['stage']}", style="bold #c4d8af")
         if tracked["note"]:
@@ -68,11 +83,13 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
         Binding("enter", "apply", "Save & crawl", priority=True),
     ]
 
-    def __init__(self, countries: set[str], categories: set[str], remember: bool) -> None:
+    def __init__(self, countries: set[str], categories: set[str], remember: bool, sources=()) -> None:
         super().__init__()
-        self.countries = countries
+        self.countries = set(countries)
         self.categories = categories
         self.remember = remember
+        self.sources = tuple(sources)
+        self.visible_countries = set(COUNTRIES)
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="target-dialog", classes="dialog"):
@@ -81,6 +98,7 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
             with Horizontal(id="target-options"):
                 with Vertical():
                     yield Label("Countries", classes="section-title")
+                    yield Input(placeholder="Find a country…", id="country-search")
                     yield SelectionList(
                         *((name, code, code in self.countries) for code, name in COUNTRIES.items()),
                         id="countries",
@@ -103,14 +121,30 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
 
     @on(SelectionList.SelectedChanged)
     def update_summary(self) -> None:
-        countries = self.query_one("#countries", SelectionList).selected
+        countries = self.selected_countries()
         categories = self.query_one("#categories", SelectionList).selected
         apply = self.query_one("#apply-targets", Button)
         apply.disabled = not countries or not categories
         summary = "Select at least one country and one type."
         if not apply.disabled:
-            summary = f"{len(countries)} selected destinations · {len(categories)} selected types"
+            ready = sum(source.enabled and source.country in countries and source.category in categories
+                        for source in self.sources)
+            summary = f"{len(countries)} destinations · {len(categories)} types · {ready} sources ready"
         self.query_one("#target-summary", Static).update(summary)
+
+    def selected_countries(self) -> set[str]:
+        return (self.countries - self.visible_countries) | set(self.query_one("#countries", SelectionList).selected)
+
+    @on(Input.Changed, "#country-search")
+    def filter_countries(self, event: Input.Changed) -> None:
+        self.countries = self.selected_countries()
+        query = event.value.strip().casefold()
+        matches = [(code, name) for code, name in COUNTRIES.items() if query in f"{code} {name}".casefold()]
+        self.visible_countries = {code for code, _ in matches}
+        widget = self.query_one("#countries", SelectionList)
+        widget.clear_options()
+        widget.add_options((name, code, code in self.countries) for code, name in matches)
+        self.update_summary()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -119,7 +153,7 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
         if self.focused is self.query_one("#cancel-targets", Button):
             self.action_cancel()
             return
-        countries = set(self.query_one("#countries", SelectionList).selected)
+        countries = self.selected_countries()
         categories = set(self.query_one("#categories", SelectionList).selected)
         if countries and categories:
             self.dismiss((countries, categories, self.query_one("#remember-targets", Checkbox).value))
@@ -145,21 +179,24 @@ class Details(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="dialog", id="detail-dialog"):
             yield Static(self.content)
+            if self.url and openable(self.source_id, self.url):
+                yield Button("Open original listing", id="details-open-original")
             yield Button("Back to results", id="close-details")
 
     @on(Button.Pressed, "#close-details")
     def close_details(self) -> None:
         self.dismiss()
 
+    @on(Button.Pressed, "#details-open-original")
     def action_open_original(self) -> None:
-        if self.url and listing_link(self.source_id, self.url):
+        if self.url and openable(self.source_id, self.url):
             open_browser(self.url)
 
 
 class Compare(ModalScreen[tuple[str, Listing] | None]):
     BINDINGS = [
         Binding("1", "focus_listing(0)", "First"), Binding("2", "focus_listing(1)", "Second"),
-        Binding("b", "choose('save')", "Save focused"), Binding("o", "choose('details')", "Details"),
+        Binding("b", "choose('save')", "Save focused"), Binding("o", "choose('details')", "Open focused listing"),
         Binding("escape", "dismiss", "Back"),
     ]
 
@@ -203,7 +240,7 @@ class Compare(ModalScreen[tuple[str, Listing] | None]):
         self.dismiss()
 
 
-class Track(ModalScreen[dict[str, str] | None]):
+class Track(ModalScreen[dict | None]):
     BINDINGS = [Binding("escape", "dismiss", "Cancel"), Binding("ctrl+s", "save", "Save", priority=True)]
 
     def __init__(self, listing: Listing, tracked: dict[str, str] | None) -> None:
@@ -219,6 +256,11 @@ class Track(ModalScreen[dict[str, str] | None]):
             yield RadioSet(*(RadioButton(stage, value=stage == self.tracked["stage"]) for stage in STAGES))
             yield Label("Personal note · optional", classes="section-title")
             yield TextArea(self.tracked["note"], id="personal-note")
+            if self.listing.documents != "Check source":
+                yield Label("Application checklist", classes="section-title")
+                documents = [name.strip() for name in self.listing.documents.split(",") if name.strip()]
+                yield SelectionList(*((name, name, name in self.tracked.get("documents", [])) for name in documents),
+                                    id="application-checklist")
             with Horizontal(classes="dialog-actions"):
                 yield Button("Cancel", id="cancel-track")
                 yield Button("Save  Ctrl+S", id="save-track", variant="success")
@@ -227,7 +269,11 @@ class Track(ModalScreen[dict[str, str] | None]):
     def action_save(self) -> None:
         stage = self.query_one(RadioSet).pressed_button
         if stage is not None:
-            self.dismiss({"stage": str(stage.label), "note": self.query_one(TextArea).text.strip()})
+            result = {"stage": str(stage.label), "note": self.query_one(TextArea).text.strip()}
+            checklist = self.query_one_optional("#application-checklist", SelectionList)
+            if checklist is not None:
+                result["documents"] = checklist.selected
+            self.dismiss(result)
 
     @on(Button.Pressed, "#cancel-track")
     def cancel_track(self) -> None:
@@ -235,6 +281,7 @@ class Track(ModalScreen[dict[str, str] | None]):
 
 
 class Discover(App[None]):
+    live_catalog = LIVE_SOURCES
     CSS_PATH = "discover.tcss"
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
@@ -249,6 +296,12 @@ class Discover(App[None]):
         Binding("r", "crawl", "Crawl"),
         Binding("o", "open_original", "Open source", show=False),
         Binding("4", "sources", "Sources"),
+        Binding("2", "section(2)", "Applications", show=False),
+        Binding("3", "section(3)", "Agenda", show=False),
+        Binding("p", "pause_crawl", "Pause / resume", show=False),
+        Binding("x", "toggle_filter('hide-expired')", "Hide expired", show=False),
+        Binding("l", "toggle_filter('no-language-test')", "No language test", show=False),
+        Binding("d,n", "track", "Edit checklist or note", show=False),
         Binding("escape", "clear_search", "Clear search", show=False),
         Binding("q", "quit", "Quit"),
     ]
@@ -265,9 +318,9 @@ class Discover(App[None]):
         self.listing_error = False
         self.listings = self.restore_live_listings() if live else {listing.id: listing for listing in LISTINGS}
         self.bookmarks: set[str] = set()
-        self.tracked: dict[str, dict[str, str]] = {}
+        self.tracked: dict[str, dict] = {}
         self.compare_ids: list[str] = []
-        self.tracking_undo: tuple[str, dict[str, str] | None, bool] | None = None
+        self.tracking_undo: tuple[str, dict | None, bool] | None = None
         self.remember_targets = True
         self.restore_state()
         self.saved_only = False
@@ -297,9 +350,11 @@ class Discover(App[None]):
             listings = [Listing(**record) for record in records]
             for listing in listings:
                 source = LIVE_SOURCES.get(listing.source_id)
-                if (source is None or not isinstance(listing.url, str) or not listing_link(source.id, listing.url)
-                        or listing.country != source.country or listing.category != source.category
+                if (not isinstance(listing.url, str) or not openable(listing.source_id, listing.url)
+                        or listing.country not in COUNTRIES or listing.category not in CATEGORIES
+                        or (source is not None and (listing.country, listing.category) != (source.country, source.category))
                         or listing.availability not in (None, "Open", "Closed", "Check source")
+                        or (listing.language_test_required is not None and not isinstance(listing.language_test_required, bool))
                         or (listing.deadline is not None and not isinstance(listing.deadline, str))
                         or not all(isinstance(field, str) for field in (
                             listing.id, listing.title, listing.organization, listing.location, listing.compensation,
@@ -326,7 +381,9 @@ class Discover(App[None]):
                     or not all(isinstance(items, list) and all(isinstance(item, str) for item in items)
                                for items in (countries, categories, bookmarks))
                     or not all(isinstance(item, dict) and item.get("stage") in STAGES
-                               and isinstance(item.get("note"), str) for item in tracked.values())):
+                               and isinstance(item.get("note"), str) and isinstance(item.get("documents", []), list)
+                               and all(isinstance(document, str) for document in item.get("documents", []))
+                               for item in tracked.values())):
                 raise ValueError("Invalid Discover preferences")
         except (OSError, ValueError):
             self.state_error = True
@@ -367,14 +424,17 @@ class Discover(App[None]):
             yield Label("旅  tabi", id="brand")
             yield Label("Global opportunities", id="masthead-title")
             yield Label("Live sources" if self.live else "Offline demo", id="demo-label")
-        with Horizontal(id="navigation"):
-            yield Label("[1] Discover", markup=False)
-            yield Button(Text("[4] Sources"), id="open-sources", compact=True)
+        yield Navigation(1)
         with Horizontal(id="workspace"):
             with VerticalScroll(id="filters", classes="pane"):
                 yield Label("Destinations", classes="section-title")
                 yield Static(id="target-list", markup=False)
                 yield Button("Edit targets  c", id="edit-targets")
+                yield Label("Deadline", classes="section-title")
+                yield Checkbox("Hide expired  x", id="hide-expired")
+                yield Checkbox("No language test  l", id="no-language-test")
+                yield Label("Your applications", classes="section-title")
+                yield Static(id="tracked-summary", markup=False)
             with Vertical(id="results", classes="pane"):
                 with Horizontal(id="result-views"):
                     yield Button("All", id="all-view", classes="active-view")
@@ -385,9 +445,14 @@ class Discover(App[None]):
                 yield Label(id="result-count")
             with VerticalScroll(id="details", classes="pane"):
                 yield Label("Selected opportunity", classes="section-title")
+                with Horizontal(id="listing-actions"):
+                    yield Button("Track", id="track-listing")
+                    yield Button("Save", id="save-listing")
                 yield Static(id="listing-details")
+                yield Button("Open original listing", id="open-original")
         with Horizontal(id="crawl-status"):
             yield Label("Live ready" if self.live else "Demo ready", id="crawl-label")
+            yield ProgressBar(total=1, show_eta=False, id="crawl-meter")
             yield Static("Press r to crawl matching sources." if self.live else "Press r to run a simulated crawl.",
                          id="crawl-progress", markup=False)
         yield Footer()
@@ -436,10 +501,15 @@ class Discover(App[None]):
     def refresh_results(self, *, rebuild_columns: bool = False) -> None:
         table = self.query_one(DataTable)
         selected = self.selected_listing()
+        hide_expired = self.query_one("#hide-expired", Checkbox).value
+        no_test = self.query_one("#no-language-test", Checkbox).value
+        today = date.today().isoformat()
         query = self.query_one("#search", Input).value.strip().casefold()
         self.rows = sorted(
             (listing for listing in self.listings.values()
              if self.matches_targets(listing)
+             and (not hide_expired or (listing.availability != "Closed" and (not listing.deadline or listing.deadline >= today)))
+             and (not no_test or listing.language_test_required is False)
              and (not self.saved_only or listing.id in self.bookmarks)
              and query in f"{listing.title} {listing.organization} {listing.description}".casefold()),
             key=lambda listing: (listing.deadline is None, listing.deadline or ""),
@@ -469,20 +539,33 @@ class Discover(App[None]):
         saved_button.set_class(self.saved_only, "active-view")
         saved_button.label = f"Saved {len(self.bookmarks & self.listings.keys())}"
         suffix = " · Enter for details" if self.rows else ""
+        if hide_expired or no_test:
+            suffix = " · " + " · ".join(label for enabled, label in (
+                (hide_expired, "Expired hidden"), (no_test, "No language test")) if enabled)
         if self.compare_ids:
             suffix = f" · {len(self.compare_ids)}/2 selected · v compare"
         self.query_one("#result-count", Label).update(f"{len(self.rows)} matches{suffix}")
         table.move_cursor(row=selected_row)
         self.show_details()
+        self.query_one("#tracked-summary", Static).update("\n".join(
+            f"{stage}  {sum(item['stage'] == stage for item in self.tracked.values())}" for stage in STAGES))
 
-    @on(DataTable.RowHighlighted)
+    @on(DataTable.RowHighlighted, "#listings")
     def show_details(self) -> None:
+        details = self.query_one_optional("#listing-details", Static)
+        if details is None:
+            return
         listing = self.selected_listing()
         content = (listing_details(listing, listing.id in self.bookmarks, self.tracked.get(listing.id))
                    if listing else "No listing selected.")
-        self.query_one("#listing-details", Static).update(content)
+        details.update(content)
+        self.query_one("#track-listing", Button).disabled = listing is None
+        saved = self.query_one("#save-listing", Button)
+        saved.disabled = listing is None
+        saved.label = "Saved" if listing and listing.id in self.bookmarks else "Save"
+        self.query_one("#open-original", Button).display = bool(listing and listing.url and openable(listing.source_id, listing.url))
 
-    @on(DataTable.RowSelected)
+    @on(DataTable.RowSelected, "#listings")
     def open_details(self) -> None:
         if listing := self.selected_listing():
             self.open_listing_details(listing)
@@ -490,8 +573,9 @@ class Discover(App[None]):
     def open_listing_details(self, listing: Listing) -> None:
         self.push_screen(Details(listing, listing.id in self.bookmarks, self.tracked.get(listing.id)))
 
+    @on(Button.Pressed, "#open-original")
     def action_open_original(self) -> None:
-        if (listing := self.selected_listing()) and listing.url and listing_link(listing.source_id, listing.url):
+        if (listing := self.selected_listing()) and listing.url and openable(listing.source_id, listing.url):
             open_browser(listing.url)
 
     @on(Input.Changed, "#search")
@@ -511,7 +595,16 @@ class Discover(App[None]):
 
     @on(Button.Pressed, "#edit-targets")
     def action_targets(self) -> None:
-        self.push_screen(TargetPicker(self.countries, self.categories, self.remember_targets), self.apply_targets)
+        self.push_screen(TargetPicker(self.countries, self.categories, self.remember_targets, self.sources.values()),
+                         self.apply_targets)
+
+    @on(Checkbox.Changed, "#hide-expired, #no-language-test")
+    def filter_changed(self) -> None:
+        self.refresh_results()
+
+    def action_toggle_filter(self, id: str) -> None:
+        checkbox = self.query_one(f"#{id}", Checkbox)
+        checkbox.value = not checkbox.value
 
     def apply_targets(self, targets: tuple[set[str], set[str], bool] | None) -> None:
         if targets is not None:
@@ -531,6 +624,7 @@ class Discover(App[None]):
         self.saved_only = not self.saved_only
         self.refresh_results()
 
+    @on(Button.Pressed, "#save-listing")
     def action_bookmark(self) -> None:
         if listing := self.selected_listing():
             if listing.id in self.tracked:
@@ -561,24 +655,33 @@ class Discover(App[None]):
         if choice is not None:
             action, listing = choice
             if action == "details":
-                self.open_listing_details(listing)
+                if listing.url and openable(listing.source_id, listing.url):
+                    open_browser(listing.url)
+                else:
+                    self.open_listing_details(listing)
             else:
                 self.bookmarks.add(listing.id)
                 self.persist()
                 self.refresh_results()
 
+    @on(Button.Pressed, "#track-listing")
     def action_track(self) -> None:
         if listing := self.selected_listing():
-            def save_tracking(tracked: dict[str, str] | None) -> None:
-                if tracked is not None:
-                    self.tracking_undo = (listing.id, self.tracked.get(listing.id), listing.id in self.bookmarks)
-                    self.tracked[listing.id] = tracked
-                    self.bookmarks.add(listing.id)
-                    self.notify("Application updated. Press u to undo.")
-                    self.persist()
-                    self.refresh_results()
+            self.track_listing(listing)
 
-            self.push_screen(Track(listing, self.tracked.get(listing.id)), save_tracking)
+    def track_listing(self, listing: Listing) -> None:
+        def save_tracking(tracked: dict | None) -> None:
+            if tracked is not None:
+                self.tracking_undo = (listing.id, self.tracked.get(listing.id), listing.id in self.bookmarks)
+                self.tracked[listing.id] = tracked
+                self.bookmarks.add(listing.id)
+                self.notify("Application updated. Press u to undo.")
+                self.persist()
+                self.refresh_results()
+                if isinstance(self.screen, Applications):
+                    self.screen.update_rows()
+
+        self.push_screen(Track(listing, self.tracked.get(listing.id)), save_tracking)
 
     def action_undo_tracking(self) -> None:
         if self.tracking_undo is None:
@@ -626,9 +729,23 @@ class Discover(App[None]):
             self.source_error = True
             self.source_logs.append((True, "Source settings are unreadable. Changes are session-only."))
 
-    @on(Button.Pressed, "#open-sources")
     def action_sources(self) -> None:
-        self.push_screen(Sources())
+        self.show_section(4)
+
+    def action_section(self, number: int) -> None:
+        self.show_section(number)
+
+    def show_section(self, number: int) -> None:
+        if number == 1:
+            if self.screen is not self.default_screen:
+                self.pop_screen()
+            return
+        screen = Sources() if number == 4 else Applications(agenda=number == 3)
+        if self.screen is self.default_screen:
+            self.push_screen(screen)
+        elif not (isinstance(self.screen, Sources) and number == 4
+                  or isinstance(self.screen, Applications) and self.screen.agenda == (number == 3) and number in (2, 3)):
+            self.switch_screen(screen)
 
     def log_source(self, message: str, *, error: bool = False) -> None:
         status = "ERROR" if error else "INFO"
@@ -685,6 +802,7 @@ class Discover(App[None]):
         else:
             self.crawl_finished = 0
             self.query_one("#crawl-label", Label).update("Live ready" if self.live else "Demo ready")
+            self.query_one("#crawl-meter", ProgressBar).update(total=1, progress=0)
             self.query_one("#crawl-progress", Static).update("No enabled sources match these targets.")
             self.log_source("No enabled sources match the Discover targets")
 
@@ -693,8 +811,12 @@ class Discover(App[None]):
         if self.live:
             for key in queued:
                 if key not in self.crawlers:
-                    self.source_health[key] = "Unsupported"
-                    self.log_source(f"{self.sources[key].name} · live adapter unavailable", error=True)
+                    source = self.sources[key]
+                    if key == source.url and public_url(source.url):
+                        self.crawlers[key] = RSSCrawler(source)
+                    else:
+                        self.source_health[key] = "Unsupported"
+                        self.log_source(f"{source.name} · live adapter unavailable", error=True)
             queued = [key for key in queued if key in self.crawlers]
         if not queued:
             self.log_source("No additional enabled sources to queue.")
@@ -712,6 +834,7 @@ class Discover(App[None]):
         status = "paused" if self.crawl_paused else "crawl" if self.crawl_queue else "complete"
         mode = "Live" if self.live else "Demo"
         self.query_one("#crawl-label", Label).update(f"{mode} {status}  {self.crawl_finished}/{total}")
+        self.query_one("#crawl-meter", ProgressBar).update(total=total or 1, progress=self.crawl_finished)
         self.query_one("#crawl-progress", Static).update(message)
 
     def schedule_crawl(self) -> None:
@@ -726,7 +849,9 @@ class Discover(App[None]):
     def start_live_crawl(self) -> None:
         source_id = self.crawl_queue[0]
         crawler = self.crawlers[source_id]
-        name = LIVE_FEEDS[source_id].name
+        if isinstance(crawler, RSSCrawler):
+            crawler.source = self.sources[source_id]
+        name = self.sources[source_id].name
         cancelled = self.live_active = Event()
         self.log_source(f"{name} · fetching public results")
 
@@ -756,7 +881,7 @@ class Discover(App[None]):
         self.crawl_queue.pop(0)
         self.crawl_finished += 1
         source_id = event.source_id
-        name = LIVE_FEEDS[source_id].name
+        name = self.sources[source_id].name
         self.source_last_run[source_id] = f"{datetime.now():%H:%M:%S}"
         if event.error is not None:
             self.source_health[source_id] = event.error.status

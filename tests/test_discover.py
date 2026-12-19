@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -85,3 +86,35 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("b")
             self.assertEqual(app.bookmarks, {"hikari"})
             self.assertEqual(self.state_path.read_text(encoding="utf-8"), "{incomplete")
+
+    async def test_country_search_and_tracking_tabs(self):
+        app = Discover(self.state_path)
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.press("c")
+            app.screen.query_one("#country-search", Input).value = "japan"
+            await pilot.pause()
+            picker = app.screen
+            self.assertEqual(picker.visible_countries, {"JP"})
+            self.assertEqual(picker.selected_countries(), app.countries)
+            await pilot.press("escape", "a")
+            checklist = app.screen.query_one("#application-checklist", SelectionList)
+            checklist.select("CV")
+            await pilot.press("ctrl+s", "2")
+            self.assertEqual(app.screen.query_one("#tracked-table", DataTable).row_count, 1)
+            await pilot.press("3")
+            self.assertTrue(app.screen.agenda)
+            self.assertEqual(app.screen.query_one("#tracked-table", DataTable).row_count, 1)
+            await pilot.press("4", "1")
+            self.assertIs(app.screen, app.default_screen)
+            self.assertEqual(Discover(self.state_path).tracked["hikari"]["documents"], ["CV"])
+
+    async def test_discover_filters_keep_unknown_deadlines_but_require_language_evidence(self):
+        app = Discover(self.state_path)
+        app.listings["hikari"] = replace(app.listings["hikari"], deadline="2000-01-01")
+        app.listings["koyo-job"] = replace(app.listings["koyo-job"], deadline=None, language_test_required=False)
+        async with app.run_test() as pilot:
+            await pilot.press("x")
+            self.assertNotIn("hikari", {row.id for row in app.rows})
+            self.assertIn("koyo-job", {row.id for row in app.rows})
+            await pilot.press("l")
+            self.assertEqual([row.id for row in app.rows], ["koyo-job"])

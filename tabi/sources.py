@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
+from webbrowser import open as open_browser
 
 from rich.text import Text
 from textual import on
@@ -12,6 +13,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Select, Static
 
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
+from .navigation import Navigation
+from .rss import public_url
 
 if TYPE_CHECKING:
     from .discover import Discover
@@ -86,21 +89,25 @@ class Sources(ModalScreen[None]):
         Binding("d", "remove", "Remove"), Binding("ctrl+z", "undo", "Undo"),
         Binding("p", "pause", "Pause / resume"), Binding("s", "stop", "Stop after current"),
         Binding("e", "errors", "Toggle errors"),
+        Binding("2", "section(2)", "Applications", show=False), Binding("3", "section(3)", "Agenda", show=False),
+        Binding("f", "follow", "Follow logs"), Binding("y", "copy_logs", "Copy logs"),
+        Binding("o", "open_portal", "Open portal"),
     ]
 
     def __init__(self) -> None:
         super().__init__()
         self.source_rows: list[Source] = []
         self.errors_only = False
+        self.follow_logs = True
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="source-nav"):
             mode = "Live" if self.app.live else "Offline demo"
             yield Label(f"旅  tabi     Sources · {mode}")
-            yield Button("1 Discover", id="back-discover", compact=True)
+        yield Navigation(4)
         with Horizontal(id="source-toolbar"):
             yield Label("Sources & scrapers", classes="dialog-title")
-            yield Button("Add RSS", id="show-feed-form")
+            yield Button("Add source", id="show-feed-form")
             yield Button("Run enabled", id="run-enabled")
         with Horizontal(id="source-workspace"):
             with Vertical(id="source-list", classes="pane"):
@@ -108,8 +115,10 @@ class Sources(ModalScreen[None]):
                 yield DataTable(cursor_type="row", zebra_stripes=True, id="source-table")
                 yield Static(id="source-count")
             with VerticalScroll(id="source-form", classes="pane"):
-                yield Label("Add a custom RSS source", classes="dialog-title")
-                yield Label("Feed URL")
+                yield Label("Add a custom source", classes="dialog-title")
+                yield Select((("RSS / Atom feed", "feed"), ("Website", "website")), allow_blank=False,
+                             id="source-type")
+                yield Label("Source URL")
                 yield Input(placeholder="https://example.org/feed.xml", id="feed-url")
                 with Horizontal(id="source-fields"):
                     with Vertical():
@@ -121,10 +130,10 @@ class Sources(ModalScreen[None]):
                         yield Select(((name, code) for code, name in CATEGORIES.items()),
                                      allow_blank=False, id="feed-category")
                 yield Checkbox("Enable after adding", value=True, id="feed-enabled")
-                yield Button("Add RSS source", id="add-feed", variant="success")
+                yield Button("Add source", id="add-feed", variant="success")
                 yield Static(id="feed-message", markup=False)
         with VerticalScroll(id="source-activity", classes="pane"):
-            yield Label("Live logs · e toggles errors", classes="section-title")
+            yield Label("Live logs", classes="section-title", id="logs-title")
             yield Static(id="source-logs", markup=False)
         yield Footer()
 
@@ -178,12 +187,17 @@ class Sources(ModalScreen[None]):
             status = "Paused" if self.app.crawl_paused else "Running"
             count += f" · {status} ({len(self.app.crawl_queue)} queued)"
         self.query_one("#source-count", Static).update(count)
-        logs = [message for error, message in self.app.source_logs if error or not self.errors_only]
-        self.query_one("#source-logs", Static).update("\n".join(reversed(logs)) or "No activity to show.")
+        self.query_one("#source-logs", Static).update(self.visible_logs() or "No activity to show.")
+        self.query_one("#logs-title", Label).update(
+            f"Live logs · {'Errors only' if self.errors_only else 'All sources'} · Follow {'on' if self.follow_logs else 'off'}")
+        if self.follow_logs:
+            self.query_one("#source-activity", VerticalScroll).scroll_end(animate=False)
 
-    @on(Button.Pressed, "#back-discover")
-    def back_to_discover(self) -> None:
-        self.dismiss()
+    def visible_logs(self) -> str:
+        return "\n".join(message for error, message in self.app.source_logs if error or not self.errors_only)
+
+    def action_section(self, number: int) -> None:
+        self.app.show_section(number)
 
     def action_back(self) -> None:
         if self.has_class("show-feed-form"):
@@ -216,20 +230,32 @@ class Sources(ModalScreen[None]):
     def add_feed(self) -> None:
         field = self.query_one("#feed-url", Input)
         message = self.query_one("#feed-message", Static)
+        website = self.query_one("#source-type", Select).value == "website"
+        enabled = self.query_one(Checkbox).value
         try:
             url = source_url(field.value)
             if any(source.url == url for source in self.app.sources.values()):
                 raise ValueError("This source URL is already registered.")
+            if website:
+                catalog = self.app.live_catalog if self.app.live else DEMO_SOURCES
+                registered = next((item for item in catalog.values() if item.url == url), None)
+                if registered is None:
+                    raise ValueError("This website needs a compatible crawler. Add an RSS or Atom URL if available.")
+                source = replace(registered, enabled=enabled)
+            else:
+                if not public_url(url):
+                    raise ValueError("Enter a public HTTP(S) feed URL on its standard port.")
+                source = Source(url, urlsplit(url).hostname, url, self.query_one("#feed-country", Select).value,
+                                self.query_one("#feed-category", Select).value, enabled)
         except ValueError as error:
             message.update(str(error))
             self.app.log_source(str(error), error=True)
             field.focus()
             return
-        source = Source(url, urlsplit(url).hostname, url, self.query_one("#feed-country", Select).value,
-                        self.query_one("#feed-category", Select).value, self.query_one(Checkbox).value)
-        self.app.change_source(source.id, source, "RSS source added")
+        response = "Website source added" if website else "RSS source added"
+        self.app.change_source(source.id, source, response)
         field.value = ""
-        message.update("RSS source added.")
+        message.update(response + ".")
         if source.enabled:
             self.app.queue_sources([source.id])
 
@@ -266,3 +292,15 @@ class Sources(ModalScreen[None]):
     def action_errors(self) -> None:
         self.errors_only = not self.errors_only
         self.update_sources()
+
+    def action_follow(self) -> None:
+        self.follow_logs = not self.follow_logs
+        self.update_sources()
+
+    def action_copy_logs(self) -> None:
+        self.app.copy_to_clipboard(self.visible_logs())
+        self.notify("Visible logs copied.")
+
+    def action_open_portal(self) -> None:
+        if (source := self.selected_source()) and public_url(source.url):
+            open_browser(source.url)

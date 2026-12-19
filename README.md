@@ -19,7 +19,8 @@ python3.14 -m venv .venv-tabi
 | `b`, `s` | Bookmark a listing or switch between All and Saved |
 | `Space`, `v` | Select two listings and compare them |
 | `a`, `Ctrl+S`, `u` | Edit a listing's stage and note, save the tracking form, or undo the last tracking change |
-| `4` | Open Sources |
+| `1`–`4` | Switch between Discover, Applications, Agenda, and Sources |
+| `x`, `l`, `p` | Toggle expired listings, show listings with a confirmed no-language-test requirement, or pause/resume the crawl |
 
 ## Live sources and offline demo
 
@@ -39,9 +40,19 @@ Tabi opens in live mode and shows any cached results for your targets. Press `r`
 | Internships | Switzerland | [CERN Careers](https://careers.cern/jobs/?job-search=internship). Explicit short-term internship vacancies. |
 | Grants | United Kingdom | [GOV.UK Find a grant](https://www.find-government-grants.service.gov.uk/grants). Up to three result pages under the [published terms and licence](https://www.find-government-grants.service.gov.uk/info/terms-and-conditions). |
 
-Check the original listing for current availability, eligibility, and dates. Custom RSS URLs can be registered locally.
+Check the original listing for current availability, eligibility, and dates.
 
-In **Sources**, `/` searches, `Space` toggles the selected source, `r` runs it, and `R` runs every enabled source. Use `p` to pause or resume, `s` to stop after the current source, and `e` to show only log errors. Press `a` to add an RSS URL, `d` to remove a source, and `Ctrl+Z` to undo the last source edit. Removed sources restore disabled, and stored listings and notes are retained. Press `1` to return to Discover.
+### Add an RSS or Atom source
+
+1. Open **Sources** with `4` and press `a`. Choose **RSS / Atom feed**, enter the exact public feed URL, and pick a country and category.
+2. Choose **Enable after adding** to queue the first fetch, or select the source and press `r` to fetch later.
+3. Return to Discover with `1`. Use `c` to include the feed's country and category. Feed items use the assigned country and category, so choose a feed whose entries match both.
+
+Use **Website** to restore a removed website with a built-in adapter. A regular job-board URL needs an adapter in `tabi/crawler.py`. RSS and Atom fetches use public standard-port HTTP(S), follow same-origin redirects, and import up to 100 items per run. Use a feed's final URL if it redirects to a different host.
+
+In **Sources**, `/` searches, `Space` toggles the selected source, `r` runs it, and `R` runs every enabled source. Use `p` to pause or resume and `s` to stop after the current source. Press `e` for errors only, `f` to toggle log following, `y` to copy the visible log, or `o` to open the selected source. Press `d` to remove a source and `Ctrl+Z` to undo the last source edit. Removed sources restore disabled, and stored listings and notes are retained.
+
+**Applications** shows tracked opportunities and supports Saved, Preparing Docs, and Submitted stages. Press `a` to edit a stage, note, or checklist. **Agenda** shows tracked listings with known deadlines, ordered by date. Press `Enter` in either view to open the selected opportunity's details.
 
 Run the headless tests with `.venv-tabi/bin/python -m unittest discover -s tests`.
 
@@ -51,7 +62,7 @@ Run the headless tests with `.venv-tabi/bin/python -m unittest discover -s tests
 | --- | --- | --- |
 | [Discover](design%20tui/discover%20-%20feature%20flows/) | Eight images covering live crawl, target selection and restart, instant search, comparison, and tracking with a note. | Build first. |
 | [Sources](design%20tui/sources%20-%20feature%20flows/) | Eight images covering source health and logs, batch runs, RSS setup and validation, enable/disable, and removal with undo. | Offline manager implemented. |
-| [Application](design%20tui/application%20-%20feature%20flows/) and [Agenda](design%20tui/agenda%20-%20feature%20flows/) | Both folders are empty. The Discover mockups show entry points for them. | Plan the full views when their designs are available. |
+| [Application](design%20tui/application%20-%20feature%20flows/) and [Agenda](design%20tui/agenda%20-%20feature%20flows/) | Both folders are empty. The Discover mockups show entry points for them. | Basic views use the tracked opportunities and deadlines already in Tabi. |
 
 ## Python stack for the crawler milestone
 
@@ -76,7 +87,7 @@ Tabi stores targets, bookmarks, and notes in `.tabi/user.json`, and source setti
 2. **Build the fetcher and scraper in `tabi/crawler.py`.** Use `urllib.request` for HTTP and a source-specific Beautiful Soup parser with `html.parser`. Extract title, organization, and original listing URL from known selectors. Read country and type from the listing when the source covers multiple destinations or categories. Use a source's declared defaults only when they apply to all its listings. Leave missing deadlines or funding unknown. Follow explicit pagination and detail links within the source's configured scope. Pace requests per host, use bounded request and response sizes, honor `Retry-After`, and validate every redirect before following it. Report robots denials, rate limits, timeouts, and selector failures separately. A missing listing container counts as a parser failure unless the page explicitly reports no listings. [Beautiful Soup selectors](https://www.crummy.com/software/BeautifulSoup/bs4/doc/#css-selectors) · [Python robots parser](https://docs.python.org/3.14/library/urllib.robotparser.html)
 3. **Wire the worker into Discover and Sources.** Keep the current queue controls and run one source at a time in a Textual thread worker. Discover queues enabled sources matching selected countries and types, then filters the returned rows to those targets. Sources can run one enabled source or all enabled sources. Associate events with a crawl run ID so a target change can cancel the prior run between requests and drop late events. Pause prevents further requests after the in-flight request finishes. Stop after current lets the current source finish, then leaves the rest of the queue untouched by the crawler. Show per-source health, counts, and logs. [Textual workers](https://textual.textualize.io/guide/workers/)
 4. **Persist live results and link to the original listing.** Add `.tabi/listings.json` and reuse the atomic writer in `tabi/state.py`. The app handles writes after a successful source batch. Deduplicate using the stable source ID plus the source listing ID, with a normalized listing URL as a fallback. Keep `.tabi/user.json` for bookmarks and notes, restore those references against the saved cache, and keep existing data when a source fails, is disabled, or is removed. A partial or failed run cannot erase cached results. Discover opens the validated original listing URL.
-5. **Test before expanding coverage.** Test the parser against saved HTML and use a local HTTP fixture to cover pagination, timeouts, redirects, rate limits, and robots denials. Headless Textual tests should cover target changes, stale events, queue controls, failed-source retention, repeat-run deduplication, and restoration after a restart. Then run a small smoke crawl against the verified pilot source and compare sample results with the source page. Add public RSS and Atom support after that pilot. Fetch user-entered feeds only after public-address and redirect validation are in place.
+5. **Test before expanding coverage.** Test the parser against saved HTML and use a local HTTP fixture to cover pagination, timeouts, redirects, rate limits, and robots denials. Headless Textual tests should cover target changes, stale events, queue controls, failed-source retention, repeat-run deduplication, and restoration after a restart. The public RSS and Atom adapter validates addresses and redirects before fetching user-entered feed URLs.
 
 The crawler and parsers live in `tabi/crawler.py`. Discover dispatches the live sources and writes the JSON cache. Sources displays run health and item counts. Follow `agent.md` for approval of future cross-module, dependency, or storage changes.
 
@@ -86,7 +97,7 @@ The crawler and parsers live in `tabi/crawler.py`. Discover dispatches the live 
 2. **Make target selection drive the crawl.** Let users select one or more countries and opportunity types. Populate the picker from the source catalog and present Remote as a separate destination when supported. Show the actual number of enabled sources matching the selections. `Esc` discards edits. **Save & crawl** applies the targets, immediately shows matching cached results, and starts a new crawl. Honor **Remember on next launch**. If no sources match, explain the gap before starting any requests.
 3. **Connect the first sources.** Verify and test a small catalog of public feeds, documented APIs, or permitted static pages across at least two countries. Aim for at least one source for each opportunity type and show users which combinations have coverage.
 4. **Finish live browsing.** Store source, listing URL, title, organization, type, location, and optional deadline and funding or pay. Update matching records without duplicating them on repeat crawls, using a source listing ID or normalized URL. Preserve bookmarks and notes. Search titles, organizations, and descriptions as the user types. Keep row selection stable while results arrive, support the All and Saved views and **Hide expired**, and open the original listing from the details panel. Display missing fields as unknown and keep unknown deadlines visible under **Hide expired**.
-5. **Discover demo interactions.** Compare two selected listings by funding or pay, deadline, timing, and required documents. Use the **Track this opportunity** dialog with the Saved and Preparing Docs stages and an optional note. The bookmark and tracked state are saved together. Application and Agenda views are future milestones.
+5. **Discover interactions.** Compare two selected listings by funding or pay, deadline, timing, and required documents. Use **Track this opportunity** to save a stage, note, or checklist. The bookmark and tracked state are saved together.
 
 ## First milestone and checks
 

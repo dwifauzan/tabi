@@ -22,6 +22,7 @@ class Listing:
     url: str | None = None
     source_id: str | None = None
     availability: str | None = None
+    language_test_required: bool | None = None
 
 
 LISTINGS = (
