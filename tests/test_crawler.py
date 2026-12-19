@@ -1,0 +1,198 @@
+import json
+import unittest
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic
+
+from tabi.crawler import (GRANTS_ID, GRANTS_ORIGIN, INTERNSHIPS_ID, JOBS_ID, LIVE_FEEDS, SCHOLARSHIPS_ID,
+                          CrawlError, SourceCrawler, parse_grants, parse_internships, parse_jobs, parse_scholarship)
+from tabi.discover import LIVE_SOURCES, Discover
+from tabi.state import save_state
+
+
+FIRST = b'''
+<ul class="grants_list"><li><h2><a href="/grants/first">First grant</a></h2><dl>
+<dt>Location</dt><dd>England</dd><dt>Closing date</dt><dd>20 January 2028, 11:59pm</dd>
+</dl></li></ul><a class="moj-pagination__link" href="/grants?page=2">Next set of pages</a>
+'''
+SECOND = b'''
+<ul class="grants_list"><li><h2><a href="/grants/second">Second grant</a></h2>
+<dl><dt>Location</dt><dd>Scotland</dd></dl></li></ul>
+'''
+
+
+class FixtureHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.visited.append(self.path)
+        status, headers, body = self.server.routes[self.path]
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class CrawlerTest(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(self.close_server)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+        self.server.visited = []
+        self.server.routes = {
+            "/robots.txt": (404, {}, b""),
+            "/grants": (200, {"Content-Type": "text/html"}, FIRST),
+            "/grants?page=2": (200, {"Content-Type": "text/html"}, SECOND),
+        }
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.crawler = SourceCrawler(origin=f"http://127.0.0.1:{self.server.server_port}", pace=0)
+
+    def close_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def crawl(self):
+        return self.crawler.crawl(Event(), Event())
+
+    def test_parses_pages_and_optional_deadlines(self):
+        listings = self.crawl()
+        self.assertEqual([item.title for item in listings], ["First grant", "Second grant"])
+        self.assertEqual([item.deadline for item in listings], ["2028-01-20", None])
+        self.assertEqual(self.server.visited, ["/robots.txt", "/grants", "/grants?page=2"])
+        with self.assertRaisesRegex(CrawlError, "results list"):
+            parse_grants(b"<main>Unexpected layout</main>")
+
+    def test_robots_and_redirect_scope(self):
+        self.server.routes["/robots.txt"] = (200, {"Content-Type": "text/plain"}, b"User-agent: *\nDisallow: /grants")
+        with self.assertRaisesRegex(CrawlError, "disallows"):
+            self.crawl()
+        self.assertEqual(self.server.visited, ["/robots.txt"])
+        self.server.routes["/robots.txt"] = (404, {}, b"")
+        self.server.routes["/grants"] = (302, {"Location": "/outside"}, b"")
+        with self.assertRaisesRegex(CrawlError, "outside"):
+            self.crawl()
+        self.assertNotIn("/outside", self.server.visited)
+
+    def test_honors_rate_limit_across_runs(self):
+        self.server.routes["/grants"] = (429, {"Retry-After": "60"}, b"")
+        with self.assertRaisesRegex(CrawlError, "cooldown"):
+            self.crawl()
+        with self.assertRaisesRegex(CrawlError, "Retry-After"):
+            self.crawl()
+        self.assertEqual(self.server.visited, ["/robots.txt", "/grants"])
+
+
+class LiveAppTest(unittest.IsolatedAsyncioTestCase):
+    async def test_target_change_discards_in_flight_batch(self):
+        with TemporaryDirectory() as folder:
+            app = Discover(Path(folder) / "user.json", live=True)
+            app.countries, app.categories = {"GB"}, {"GRT"}
+            listings, _ = parse_grants(SECOND)
+            began, release = Event(), Event()
+
+            def late_result(*_args):
+                began.set()
+                release.wait(3)
+                return listings
+
+            app.crawlers[GRANTS_ID].crawl = late_result
+            async with app.run_test() as pilot:
+                await pilot.press("r")
+                self.assertTrue(began.is_set())
+                app.apply_targets(({"JP"}, {"SCH"}, False))
+                release.set()
+                deadline = monotonic() + 2
+                while app.live_active is not None and monotonic() < deadline:
+                    await pilot.pause(0.02)
+                self.assertIsNone(app.live_active)
+                self.assertEqual(app.listings, {})
+                self.assertFalse(app.listing_path.exists())
+
+    async def test_live_cache_reloads_and_survives_failure(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "user.json"
+            app = Discover(path, live=True)
+            app.countries, app.categories = {"GB"}, {"GRT"}
+            listings, _ = parse_grants(SECOND, GRANTS_ORIGIN)
+
+            def fail(*_args):
+                raise CrawlError("Parsing error", "Changed page")
+
+            async with app.run_test(size=(100, 30)) as pilot:
+                async def run():
+                    await pilot.press("r")
+                    deadline = monotonic() + 2
+                    while app.live_active is not None and monotonic() < deadline:
+                        await pilot.pause(0.02)
+                    self.assertIsNone(app.live_active)
+
+                app.crawlers[GRANTS_ID].crawl = lambda *_: listings
+                await run()
+                self.assertEqual(app.rows, listings)
+                await pilot.press("b")
+                await run()
+                self.assertEqual(app.rows, listings)
+                self.assertEqual(Discover(path, live=True).bookmarks, {listings[0].id})
+                original_cache = app.listing_path.read_bytes()
+                app.crawlers[GRANTS_ID].crawl = fail
+                await run()
+                self.assertEqual(app.source_health[GRANTS_ID], "Parsing error")
+                self.assertEqual(app.listing_path.read_bytes(), original_cache)
+                self.assertEqual(list(Discover(path, live=True).listings.values()), listings)
+
+    async def test_upgrades_and_dispatches_multiple_sources(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "user.json"
+            save_state(path.with_name("sources-live.json"), {"sources": [asdict(LIVE_SOURCES[GRANTS_ID])]})
+            app = Discover(path, live=True)
+            self.assertEqual(set(app.sources), set(LIVE_FEEDS))
+            jobs, scholarship, internship = additional_listings()
+            for listing in (jobs, scholarship, internship):
+                app.crawlers[listing.source_id].crawl = lambda *_, listing=listing: [listing]
+            app.countries, app.categories = {"DE", "GB", "CH"}, {"JOB", "SCH", "INT"}
+            async with app.run_test() as pilot:
+                await pilot.press("r")
+                deadline = monotonic() + 2
+                while app.crawl_queue and monotonic() < deadline:
+                    await pilot.pause(0.02)
+                self.assertEqual(app.crawl_queue, [])
+                self.assertEqual(set(app.source_health), {JOBS_ID, SCHOLARSHIPS_ID, INTERNSHIPS_ID})
+                self.assertEqual(set(Discover(path, live=True).listings), {jobs.id, scholarship.id, internship.id})
+                app.change_source(JOBS_ID, None, "Removed")
+                self.assertNotIn(JOBS_ID, Discover(path, live=True).sources)
+
+
+def additional_listings():
+    job = {"title": "Software engineer", "company_name": "Example", "location": "Berlin",
+           "url": "https://www.arbeitnow.com/jobs/companies/example/engineer"}
+    jobs, _ = parse_jobs(json.dumps({"data": [job, dict(job, location="London"), dict(job, title="Engineer intern"),
+                                             dict(job, url="https://unrelated.example/engineer")]}).encode())
+    scholarship_feed = LIVE_FEEDS[SCHOLARSHIPS_ID]
+    scholarship = parse_scholarship(b"<h1>Commonwealth Scholarship</h1><p>Applications are now closed.</p>"
+                                    b"<p>The closing date was 10 December 2026.</p>",
+                                    scholarship_feed.origin + scholarship_feed.entries[0])
+    internships = parse_internships(b'<ul class="archive__term-jobs"><li>'
+                                    b'<a class="job-offer-teaser" href="/jobs/short-term-internship-2027-it/">'
+                                    b'<h3>Short-Term Internship</h3></a>'
+                                    b'<a class="job-offer-teaser" href="/jobs/full-time-role/"><h3>Other job</h3></a>'
+                                    b'</li></ul>')
+    assert len(jobs) == len(internships) == 1
+    return jobs[0], scholarship, internships[0]
+
+
+class NewParserTest(unittest.TestCase):
+    def test_country_category_and_application_status(self):
+        job, scholarship, internship = additional_listings()
+        self.assertEqual((job.country, job.category), ("DE", "JOB"))
+        self.assertEqual((scholarship.country, scholarship.category, scholarship.availability, scholarship.deadline),
+                         ("GB", "SCH", "Closed", "2026-12-10"))
+        self.assertEqual((internship.country, internship.category), ("CH", "INT"))
+        pending = parse_scholarship(b"<h1>Commonwealth Scholarship</h1><p>Applications are open from March.</p>",
+                                    scholarship.url)
+        self.assertEqual(pending.availability, "Check source")
