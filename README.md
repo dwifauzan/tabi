@@ -1,10 +1,10 @@
 # Tabi
 
-Tabi is a terminal app for finding jobs, scholarships, internships, and grants by destination. **Discover** and **Sources** have an offline demo and a curated live catalog.
+Tabi is a keyboard-first terminal app for finding jobs, scholarships, internships, and grants by destination. Browse live listings in **Discover**, manage crawlers and feeds in **Sources**, track progress in **Applications**, and export deadlines and interviews from **Agenda**.
 
-## Project setup
+## Quick start
 
-Use CPython 3.14, Textual, and Beautiful Soup. The existing `.venv` uses Python 3.9.6, so the setup below uses `.venv-tabi`.
+Use CPython 3.14.
 
 ```sh
 python3.14 -m venv .venv-tabi
@@ -12,10 +12,39 @@ python3.14 -m venv .venv-tabi
 .venv-tabi/bin/python -m tabi
 ```
 
+Tabi opens in live mode. Press **c** to choose destinations and categories, **r** to fetch fresh listings, and **a** to track the selected opportunity. Use `--demo` to explore the interface offline.
+
+## Screenshots
+
+Captured from the running TUI in offline demo mode, with example tracking data.
+
+**Discover**
+
+![Tabi Discover showing destination filters, opportunity listings, and the selected listing's details](docs/screenshots/discover.png)
+
+<details>
+<summary>Applications, Agenda, and Sources</summary>
+
+**Applications**
+
+![Tabi Applications showing stage lanes, a document checklist, and personal notes](docs/screenshots/applications.png)
+
+**Agenda**
+
+![Tabi Agenda showing upcoming deadlines, an interview, and the selected deadline's reminder controls](docs/screenshots/agenda.png)
+
+**Sources**
+
+![Tabi Sources showing source health, the add-feed form, and crawl logs](docs/screenshots/sources.png)
+
+</details>
+
+## Discover shortcuts
+
 | Keys | Action |
 | --- | --- |
 | Arrows, `Enter`, `/` | Browse results, open details, and search |
-| `c`, `r` | Edit targets or rerun the simulated crawl |
+| `c`, `r` | Edit targets or crawl the selected sources |
 | `b`, `s` | Bookmark a listing or switch between All and Saved |
 | `Space`, `v` | Select two listings and compare them |
 | `a`, `Ctrl+S`, `u` | Edit a listing's stage and note, save the tracking form, or undo the last tracking change |
@@ -24,11 +53,7 @@ python3.14 -m venv .venv-tabi
 
 ## Live sources and offline demo
 
-```sh
-.venv-tabi/bin/python -m tabi
-```
-
-Tabi opens in live mode and shows any cached results for your targets. Press `r` to fetch fresh listings, or press `4` to run a specific source or all enabled sources. Press `c` to change destinations and categories. Use `o` from Discover or a listing's details to open the original page. To launch with offline sample data, use `.venv-tabi/bin/python -m tabi --demo`. Live and demo targets are remembered separately.
+Discover shows cached results for your selected targets. In **Sources** (`4`), run one source or all enabled sources. Press `o` in Discover or in a listing’s details to open the original page. Live and demo targets are remembered separately.
 
 | Category | Destination | Live source and scope |
 | --- | --- | --- |
@@ -58,51 +83,14 @@ In **Sources**, `/` searches, `Space` toggles the selected source, `r` runs it, 
 
 Run the headless tests with `.venv-tabi/bin/python -m unittest discover -s tests`.
 
-## Design folder inventory
+## Development
 
-| Folder | What the mockups show | Build order |
-| --- | --- | --- |
-| [Discover](design%20tui/discover%20-%20feature%20flows/) | Eight images covering live crawl, target selection and restart, instant search, comparison, and tracking with a note. | Build first. |
-| [Sources](design%20tui/sources%20-%20feature%20flows/) | Eight images covering source health and logs, batch runs, RSS setup and validation, enable/disable, and removal with undo. | Offline manager implemented. |
-| [Application](design%20tui/application%20-%20feature%20flows/) and [Agenda](design%20tui/agenda%20-%20feature%20flows/) | The four-stage application board, moving stages, document readiness, adding and removing notes, and the deadline agenda. | Both views use saved tracking data and source deadlines. |
+Textual supplies the terminal UI and background workers. Website adapters in [`tabi/crawler.py`](tabi/crawler.py) use Beautiful Soup for HTML and Python’s JSON support for APIs. The [RSS and Atom adapter](tabi/rss.py) parses public feeds. Crawls run in the background and keep cached listings when a source fails.
 
-## Python stack for the crawler milestone
+To add a website adapter, check its terms and robots rules, register the permitted entry path in `LIVE_FEEDS`, and map the page or API fields into `Listing` records. Add parser tests using local fixtures before running a live check. See [agent.md](agent.md) before cross-module, dependency, or storage changes.
 
-| Responsibility | Library |
-| --- | --- |
-| Keyboard-driven TUI, panes, and dialogs | Textual provides a navigable results table, modal screens, and background worker integration. These match the Discover mockups with less custom UI code than `curses`. [Tables](https://textual.textualize.io/widgets/data_table/) · [Screens](https://textual.textualize.io/guide/screens/) · [Workers](https://textual.textualize.io/guide/workers/) |
-| HTTP fetching, URL handling, and robots rules | `urllib.request`, `urllib.parse`, and `urllib.robotparser` ([Python docs](https://docs.python.org/3.14/library/urllib.html)) |
-| Public feed and page extraction | Beautiful Soup with `html.parser` for HTML, `json` for APIs, and `xml.etree.ElementTree` for RSS and Atom. [Beautiful Soup docs](https://www.crummy.com/software/BeautifulSoup/bs4/doc/) |
-| Background crawl and progress events | One Textual thread worker, with messages that carry a crawl run ID back to the app. |
-| Cached listings, saved items, and target preferences | Local JSON files via `json`, `pathlib`, and `os.replace`. |
-| Original listing links and offline tests | `webbrowser`, `unittest`, and Textual's headless test tools. [Textual testing](https://textual.textualize.io/guide/testing/) |
+Original design references are in [Discover](design%20tui/discover%20-%20feature%20flows/), [Sources](design%20tui/sources%20-%20feature%20flows/), [Applications](design%20tui/application%20-%20feature%20flows/), and [Agenda](design%20tui/agenda%20-%20feature%20flows/).
 
 ## JSON storage
 
 Tabi stores targets, bookmarks, and notes in `.tabi/user.json`, and source settings in `.tabi/sources.json` for demo mode or `.tabi/sources-live.json` for live mode. Successful live results are merged and saved in `.tabi/listings.json`. Tabi replaces the files atomically and preserves unreadable files for recovery. Run one writable instance at a time. Demo crawl results and session logs live in memory.
-
-## Live crawler implementation plan
-
-**First delivery.** Run one verified static source for one destination and opportunity type. A user can start it from Discover or Sources, keep browsing during the run, and reopen its results after restarting Tabi. Keep the offline demo available for testing. Expand to a second country, then fill coverage across jobs, scholarships, internships, and grants as sources are verified.
-
-1. **Verify the pilot source.** Pick a public source with useful listings in its returned HTML, a stable listing ID or URL, and terms and robots rules that permit the intended fetches. Record the allowed hosts, entry URL, destination, category, and how pagination works. Save small HTML fixtures for a normal page, an explicit empty page, and a changed layout. Prefer documented APIs and feeds when adding further sources. Country means the opportunity's destination, regardless of where its provider is based.
-2. **Build the fetcher and scraper in `tabi/crawler.py`.** Use `urllib.request` for HTTP and a source-specific Beautiful Soup parser with `html.parser`. Extract title, organization, and original listing URL from known selectors. Read country and type from the listing when the source covers multiple destinations or categories. Use a source's declared defaults only when they apply to all its listings. Leave missing deadlines or funding unknown. Follow explicit pagination and detail links within the source's configured scope. Pace requests per host, use bounded request and response sizes, honor `Retry-After`, and validate every redirect before following it. Report robots denials, rate limits, timeouts, and selector failures separately. A missing listing container counts as a parser failure unless the page explicitly reports no listings. [Beautiful Soup selectors](https://www.crummy.com/software/BeautifulSoup/bs4/doc/#css-selectors) · [Python robots parser](https://docs.python.org/3.14/library/urllib.robotparser.html)
-3. **Wire the worker into Discover and Sources.** Keep the current queue controls and run one source at a time in a Textual thread worker. Discover queues enabled sources matching selected countries and types, then filters the returned rows to those targets. Sources can run one enabled source or all enabled sources. Associate events with a crawl run ID so a target change can cancel the prior run between requests and drop late events. Pause prevents further requests after the in-flight request finishes. Stop after current lets the current source finish, then leaves the rest of the queue untouched by the crawler. Show per-source health, counts, and logs. [Textual workers](https://textual.textualize.io/guide/workers/)
-4. **Persist live results and link to the original listing.** Add `.tabi/listings.json` and reuse the atomic writer in `tabi/state.py`. The app handles writes after a successful source batch. Deduplicate using the stable source ID plus the source listing ID, with a normalized listing URL as a fallback. Keep `.tabi/user.json` for bookmarks and notes, restore those references against the saved cache, and keep existing data when a source fails, is disabled, or is removed. A partial or failed run cannot erase cached results. Discover opens the validated original listing URL.
-5. **Test before expanding coverage.** Test the parser against saved HTML and use a local HTTP fixture to cover pagination, timeouts, redirects, rate limits, and robots denials. Headless Textual tests should cover target changes, stale events, queue controls, failed-source retention, repeat-run deduplication, and restoration after a restart. The public RSS and Atom adapter validates addresses and redirects before fetching user-entered feed URLs.
-
-The crawler and parsers live in `tabi/crawler.py`. Discover dispatches the live sources and writes the JSON cache. Sources displays run health and item counts. Follow `agent.md` for approval of future cross-module, dependency, or storage changes.
-
-## Discover implementation order
-
-1. **Build the screen with offline fixtures.** Use the live-crawl mockup as the layout reference. Put targets and filters on the left, the results list in the center, the selected listing on the right, and progress and shortcuts below. Include all four categories in the fixtures. Keep the results usable in a narrow terminal by opening details separately. Use arrow keys, `Tab`, `/` for search, `c` for targets, and `Esc` to leave a dialog.
-2. **Make target selection drive the crawl.** Let users select one or more countries and opportunity types. Populate the picker from the source catalog and present Remote as a separate destination when supported. Show the actual number of enabled sources matching the selections. `Esc` discards edits. **Save & crawl** applies the targets, immediately shows matching cached results, and starts a new crawl. Honor **Remember on next launch**. If no sources match, explain the gap before starting any requests.
-3. **Connect the first sources.** Verify and test a small catalog of public feeds, documented APIs, or permitted static pages across at least two countries. Aim for at least one source for each opportunity type and show users which combinations have coverage.
-4. **Finish live browsing.** Store source, listing URL, title, organization, type, location, and optional deadline and funding or pay. Update matching records without duplicating them on repeat crawls, using a source listing ID or normalized URL. Preserve bookmarks and notes. Search titles, organizations, and descriptions as the user types. Keep row selection stable while results arrive, support the All and Saved views and **Hide expired**, and open the original listing from the details panel. Display missing fields as unknown and keep unknown deadlines visible under **Hide expired**.
-5. **Discover interactions.** Compare two selected listings by funding or pay, deadline, timing, and required documents. Use **Track this opportunity** to save a stage, note, or checklist. The bookmark and tracked state are saved together.
-
-## First milestone and checks
-
-The first milestone is a keyboard-only flow from choosing countries and categories to opening a matching listing, with live results flowing into a searchable, persistent cache. Verify the crawl with local fixtures before trying live sources. Test that off-target and disabled sources are skipped, changing targets drops old-run events, repeat crawls avoid duplicates, a failed source keeps cached results, and remembered targets and bookmarks survive a restart. Manually check keyboard focus, dialog cancellation, terminal resizing, and updates during an active crawl.
-
-The source URLs in the mockups are examples. Live country and category coverage depends on verifying real sources during implementation.
