@@ -1,6 +1,6 @@
 import unittest
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
@@ -30,6 +30,38 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.key = self.listing.id
         save_state(self.path.with_name("listings.json"), {"listings": [asdict(self.listing)]})
         save_state(self.path, {"tracked": {self.key: {"stage": "Saved", "note": "Existing note"}}})
+
+    async def test_tab_focus_selects_the_focused_lane_before_editing(self):
+        other = replace(self.listing, id="govuk-find-a-grant:/grants/other", title="Another listing",
+                        url="https://www.find-government-grants.service.gov.uk/grants/other")
+        save_state(self.path.with_name("listings.json"), {"listings": [asdict(self.listing), asdict(other)]})
+        save_state(self.path, {"tracked": {self.key: {"stage": "Saved", "note": "First note"},
+                                          other.id: {"stage": "Preparing Docs", "note": "Second note"}}})
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(132, 38)) as pilot:
+            await pilot.press("2", "tab")
+            self.assertEqual(app.focused.id, "lane-1")
+            self.assertEqual(app.screen.selection, other.id)
+            await pilot.press("e")
+            self.assertEqual(app.screen.query_one(TextArea).text, "Second note")
+            await pilot.press("escape", "tab")
+            self.assertEqual(app.focused.id, "lane-2")
+            self.assertIsNone(app.screen.selection)
+
+    async def test_closed_application_is_excluded_from_both_upcoming_filters(self):
+        today = datetime.now(UTC).date()
+        listing = replace(self.listing, deadline=(today + timedelta(days=2)).isoformat(), availability="Closed")
+        save_state(self.path.with_name("listings.json"), {"listings": [asdict(listing)]})
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.press("2")
+            self.assertEqual(app.screen.query_one("#lane-0", OptionList).option_count, 1)
+            await pilot.press("f")
+            self.assertEqual(app.screen.query_one("#lane-0", OptionList).option_count, 0)
+            await pilot.press("3")
+            self.assertEqual(app.screen.query_one("#deadline-list", OptionList).option_count, 0)
+            await pilot.press("f")
+            self.assertEqual(app.screen.query_one("#deadline-list", OptionList).option_count, 1)
 
     async def test_moves_checklist_notes_archive_and_undo(self):
         app = Discover(self.path, live=True)

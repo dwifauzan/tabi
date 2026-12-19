@@ -8,6 +8,7 @@ from rich.text import Text
 from textual import on
 from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
+from textual.events import DescendantFocus
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
@@ -88,11 +89,14 @@ class AgendaEvent:
         return f"{days} days left" if days else "Today"
 
     def reminder_due(self, now: datetime) -> bool:
-        if self.reminder is None or self.is_past(now):
+        if self.reminder is None or not self.is_upcoming(now):
             return False
         if isinstance(self.when, datetime):
             return self.when - timedelta(days=self.reminder) <= now
         return self.when - timedelta(days=self.reminder) <= now.date()
+
+    def is_upcoming(self, now: datetime) -> bool:
+        return not self.is_past(now) and (self.kind == "Interview" or self.listing.availability != "Closed")
 
 
 def tracked_events(listing: Listing, tracked: dict) -> list[AgendaEvent]:
@@ -108,8 +112,7 @@ def tracked_events(listing: Listing, tracked: dict) -> list[AgendaEvent]:
 
 def reminders_due(rows, now: datetime) -> int:
     return sum(event.reminder_due(now) for listing, tracked in rows if not tracked.get("archived")
-               for event in tracked_events(listing, tracked)
-               if event.kind == "Interview" or listing.availability != "Closed")
+               for event in tracked_events(listing, tracked))
 
 
 def local_interview(value: str, zone: ZoneInfo) -> datetime:
@@ -356,7 +359,7 @@ class Applications(ModalScreen[None]):
         week = now.date() + timedelta(days=7)
         visible = [(listing, tracked) for listing, tracked in rows
                    if query in f"{listing.title} {listing.organization} {listing.location}".casefold()
-                   and (not self.filtered or any(not event.is_past(now) and event.local_date(self.zone) <= week
+                   and (not self.filtered or any(event.is_upcoming(now) and event.local_date(self.zone) <= week
                                                  for event in tracked_events(listing, tracked)))]
         visible.sort(key=lambda row: (row[0].deadline is None, row[0].deadline or "", row[0].title))
         if not any(listing.id == self.selection for listing, _ in visible):
@@ -387,8 +390,7 @@ class Applications(ModalScreen[None]):
 
     def update_agenda(self, rows, now: datetime) -> str:
         events = [event for listing, tracked in rows for event in tracked_events(listing, tracked)]
-        upcoming = [event for event in events if not event.is_past(now)
-                    and (event.kind == "Interview" or event.listing.availability != "Closed")]
+        upcoming = [event for event in events if event.is_upcoming(now)]
         shown = upcoming if self.filtered else events
         shown.sort(key=lambda event: (event.local_date(self.zone), event.label(self.zone), event.listing.title))
         self.events = {event.key: event for event in shown}
@@ -474,10 +476,19 @@ class Applications(ModalScreen[None]):
             stage = self.app.tracked[listing.id]["stage"] if listing else STAGES[0]
             self.query_one(f"#lane-{STAGES.index(stage)}", OptionList).focus()
 
-    @on(OptionList.OptionHighlighted)
-    @on(OptionList.OptionSelected)
+    @on(DescendantFocus, ".application-cards")
+    def focus_lane(self, event: DescendantFocus) -> None:
+        lane = event.widget
+        if isinstance(lane, OptionList) and not self.loading and lane is self.focused:
+            selected = lane.get_option_at_index(lane.highlighted).id if lane.highlighted is not None else None
+            if self.selection != selected:
+                self.selection = selected
+                self.update_detail()
+
+    @on(OptionList.OptionHighlighted, ".application-cards, #deadline-list")
+    @on(OptionList.OptionSelected, ".application-cards, #deadline-list")
     def select_entry(self, event) -> None:
-        if self.loading or event.option_list.id == "tracking-notes":
+        if self.loading:
             return
         if self.agenda and event.option_id in self.events:
             self.event_key = event.option_id
@@ -538,9 +549,6 @@ class Applications(ModalScreen[None]):
                 index = int(focused.id[-1])
                 lane = self.query_one(f"#lane-{max(0, min(3, index + delta))}", OptionList)
                 lane.focus()
-                if lane.highlighted is not None:
-                    self.selection = lane.get_option_at_index(lane.highlighted).id
-                    self.update_detail()
             else:
                 self.focus_selection()
 
