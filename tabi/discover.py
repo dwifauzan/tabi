@@ -4,6 +4,7 @@ from datetime import date, datetime
 from pathlib import Path
 from threading import Event
 from webbrowser import open as open_browser
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rich.text import Text
 from textual import on
@@ -16,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
-from .applications import Applications
+from .applications import Applications, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
 from .navigation import Navigation
@@ -25,7 +26,6 @@ from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
 from .state import load_state, save_state
 
 
-STAGES = ("Saved", "Preparing Docs", "Submitted")
 LIVE_SOURCES = {key: Source(key, feed.name, feed.origin + feed.entries[0], feed.country, feed.category)
                 for key, feed in LIVE_FEEDS.items()}
 
@@ -59,21 +59,20 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     text.append("Funding / pay\n", style="#e3b7ba")
     text.append(f"{listing.compensation}\n\n", style="bold #c4d8af")
     text.append(listing.description)
-    if listing.documents != "Check source":
+    if documents := documents_for(listing, tracked or {}):
         completed = (tracked or {}).get("documents", [])
         text.append("\n\nApplication checklist\n", style="#e3b7ba")
-        for raw in listing.documents.split(","):
-            document = raw.strip()
+        for document in documents:
             text.append(f"{'[x]' if document in completed else '[ ]'} {document}\n")
     if listing.url and listing.source_id in LIVE_FEEDS:
         text.append(f"\n\nSource: {LIVE_FEEDS[listing.source_id].name} · o opens listing", style="#b0bdb4")
     elif listing.url:
         text.append("\n\nSource: RSS / Atom · o opens listing", style="#b0bdb4")
     if tracked:
-        text.append(f"\n\nApplication · {tracked['stage']}", style="bold #c4d8af")
-        if tracked["note"]:
-            text.append("\nPersonal note\n", style="#e3b7ba")
-            text.append(tracked["note"])
+        text.append(f"\n\nApplication · {stage_name(tracked['stage'])}", style="bold #c4d8af")
+        if notes := notes_for(tracked):
+            text.append("\nPersonal notes\n", style="#e3b7ba")
+            text.append("\n\n".join(notes))
     return text
 
 
@@ -253,12 +252,11 @@ class Track(ModalScreen[dict | None]):
             yield Label("Track this opportunity", classes="dialog-title")
             yield Label(self.listing.title, markup=False)
             yield Label("Application stage", classes="section-title")
-            yield RadioSet(*(RadioButton(stage, value=stage == self.tracked["stage"]) for stage in STAGES))
+            yield RadioSet(*(RadioButton(stage_name(stage), value=stage == self.tracked["stage"]) for stage in STAGES))
             yield Label("Personal note · optional", classes="section-title")
             yield TextArea(self.tracked["note"], id="personal-note")
-            if self.listing.documents != "Check source":
+            if documents := documents_for(self.listing, self.tracked):
                 yield Label("Application checklist", classes="section-title")
-                documents = [name.strip() for name in self.listing.documents.split(",") if name.strip()]
                 yield SelectionList(*((name, name, name in self.tracked.get("documents", [])) for name in documents),
                                     id="application-checklist")
             with Horizontal(classes="dialog-actions"):
@@ -269,7 +267,8 @@ class Track(ModalScreen[dict | None]):
     def action_save(self) -> None:
         stage = self.query_one(RadioSet).pressed_button
         if stage is not None:
-            result = {"stage": str(stage.label), "note": self.query_one(TextArea).text.strip()}
+            value = next(stage_id for stage_id in STAGES if stage_name(stage_id) == str(stage.label))
+            result = {"stage": value, "note": self.query_one(TextArea).text.strip()}
             checklist = self.query_one_optional("#application-checklist", SelectionList)
             if checklist is not None:
                 result["documents"] = checklist.selected
@@ -321,6 +320,7 @@ class Discover(App[None]):
         self.tracked: dict[str, dict] = {}
         self.compare_ids: list[str] = []
         self.tracking_undo: tuple[str, dict | None, bool] | None = None
+        self.agenda_timezone = "UTC"
         self.remember_targets = True
         self.restore_state()
         self.saved_only = False
@@ -380,16 +380,17 @@ class Discover(App[None]):
             if (not isinstance(remember, bool) or not isinstance(tracked, dict)
                     or not all(isinstance(items, list) and all(isinstance(item, str) for item in items)
                                for items in (countries, categories, bookmarks))
-                    or not all(isinstance(item, dict) and item.get("stage") in STAGES
-                               and isinstance(item.get("note"), str) and isinstance(item.get("documents", []), list)
-                               and all(isinstance(document, str) for document in item.get("documents", []))
-                               for item in tracked.values())):
+                    or not all(valid_tracking(item) for item in tracked.values())):
                 raise ValueError("Invalid Discover preferences")
         except (OSError, ValueError):
             self.state_error = True
             return
 
         self.remember_targets = remember
+        try:
+            self.agenda_timezone = ZoneInfo(state.get("agenda_timezone", "UTC")).key
+        except (ZoneInfoNotFoundError, TypeError, ValueError):
+            self.agenda_timezone = "UTC"
         if remember:
             self.countries = set(COUNTRIES).intersection(countries) or self.countries
             self.categories = set(CATEGORIES).intersection(categories) or self.categories
@@ -414,7 +415,7 @@ class Discover(App[None]):
                 state["live_targets"] = targets
             else:
                 state.update(targets)
-            state.update(bookmarks=sorted(self.bookmarks), tracked=self.tracked)
+            state.update(bookmarks=sorted(self.bookmarks), tracked=self.tracked, agenda_timezone=self.agenda_timezone)
             save_state(self.state_path, state)
         except (OSError, ValueError):
             self.notify("Could not save preferences. This change is session-only.", severity="error")
@@ -465,6 +466,10 @@ class Discover(App[None]):
             self.notify("Could not read Discover preferences. Changes are session-only.", severity="error")
         if self.listing_error:
             self.notify("Could not read the listing cache. It will be kept for recovery.", severity="error")
+        now = datetime.now(ZoneInfo(self.agenda_timezone))
+        if due := reminders_due(((listing, self.tracked[key]) for key, listing in self.listings.items()
+                                 if key in self.tracked), now):
+            self.notify(f"{due} application reminder(s) due · press 3 for Agenda")
 
     def on_unmount(self) -> None:
         if self.live_active is not None:
@@ -548,7 +553,8 @@ class Discover(App[None]):
         table.move_cursor(row=selected_row)
         self.show_details()
         self.query_one("#tracked-summary", Static).update("\n".join(
-            f"{stage}  {sum(item['stage'] == stage for item in self.tracked.values())}" for stage in STAGES))
+            f"{stage_name(stage)}  {sum(item['stage'] == stage and not item.get('archived') for item in self.tracked.values())}"
+            for stage in STAGES))
 
     @on(DataTable.RowHighlighted, "#listings")
     def show_details(self) -> None:
@@ -575,8 +581,14 @@ class Discover(App[None]):
 
     @on(Button.Pressed, "#open-original")
     def action_open_original(self) -> None:
-        if (listing := self.selected_listing()) and listing.url and openable(listing.source_id, listing.url):
+        if listing := self.selected_listing():
+            self.open_listing_url(listing)
+
+    def open_listing_url(self, listing: Listing) -> None:
+        if listing.url and openable(listing.source_id, listing.url):
             open_browser(listing.url)
+        else:
+            self.notify("No original listing link is available.")
 
     @on(Input.Changed, "#search")
     def search_changed(self) -> None:
@@ -672,16 +684,26 @@ class Discover(App[None]):
     def track_listing(self, listing: Listing) -> None:
         def save_tracking(tracked: dict | None) -> None:
             if tracked is not None:
-                self.tracking_undo = (listing.id, self.tracked.get(listing.id), listing.id in self.bookmarks)
-                self.tracked[listing.id] = tracked
-                self.bookmarks.add(listing.id)
-                self.notify("Application updated. Press u to undo.")
-                self.persist()
-                self.refresh_results()
-                if isinstance(self.screen, Applications):
-                    self.screen.update_rows()
+                self.update_tracking(listing.id, tracked, "Application updated" if listing.id in self.tracked else None)
 
         self.push_screen(Track(listing, self.tracked.get(listing.id)), save_tracking)
+
+    def update_tracking(self, key: str, changes: dict, activity: str | None = None) -> None:
+        previous = self.tracked.get(key)
+        updated = (previous or {}) | changes
+        if previous == updated:
+            return
+        self.tracking_undo = (key, previous, key in self.bookmarks)
+        if activity:
+            entry = f"{datetime.now().astimezone():%d %b %H:%M %Z}  {activity}"
+            updated["activity"] = [entry, *updated.get("activity", [])][:20]
+        self.tracked[key] = updated
+        self.bookmarks.add(key)
+        self.notify(f"{activity or 'Application tracked'} · Undo available")
+        self.persist()
+        self.refresh_results()
+        if isinstance(self.screen, Applications):
+            self.screen.update_rows()
 
     def action_undo_tracking(self) -> None:
         if self.tracking_undo is None:
@@ -696,6 +718,8 @@ class Discover(App[None]):
             self.bookmarks.discard(key)
         self.persist()
         self.refresh_results()
+        if isinstance(self.screen, Applications):
+            self.screen.update_rows()
         self.notify("Tracking change undone.")
 
     def restore_sources(self) -> None:
@@ -735,12 +759,12 @@ class Discover(App[None]):
     def action_section(self, number: int) -> None:
         self.show_section(number)
 
-    def show_section(self, number: int) -> None:
+    def show_section(self, number: int, *, selection: str | None = None) -> None:
         if number == 1:
             if self.screen is not self.default_screen:
                 self.pop_screen()
             return
-        screen = Sources() if number == 4 else Applications(agenda=number == 3)
+        screen = Sources() if number == 4 else Applications(agenda=number == 3, selection=selection)
         if self.screen is self.default_screen:
             self.push_screen(screen)
         elif not (isinstance(self.screen, Sources) and number == 4
@@ -901,6 +925,8 @@ class Discover(App[None]):
         self.refresh_results()
         self.update_crawl_status(message)
         self.log_source(message, error=event.error is not None)
+        if isinstance(self.screen, Applications):
+            self.screen.update_rows()
         self.schedule_crawl()
 
     def finish_source(self) -> None:
@@ -924,6 +950,8 @@ class Discover(App[None]):
         self.refresh_results()
         self.update_crawl_status(message)
         self.log_source(message, error=failed)
+        if isinstance(self.screen, Applications):
+            self.screen.update_rows()
         self.schedule_crawl()
 
     def pause_crawl(self) -> None:

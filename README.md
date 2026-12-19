@@ -52,7 +52,9 @@ Use **Website** to restore a removed website with a built-in adapter. A regular 
 
 In **Sources**, `/` searches, `Space` toggles the selected source, `r` runs it, and `R` runs every enabled source. Use `p` to pause or resume and `s` to stop after the current source. Press `e` for errors only, `f` to toggle log following, `y` to copy the visible log, or `o` to open the selected source. Press `d` to remove a source and `Ctrl+Z` to undo the last source edit. Removed sources restore disabled, and stored listings and notes are retained.
 
-**Applications** shows tracked opportunities and supports Saved, Preparing Docs, and Submitted stages. Press `a` to edit a stage, note, or checklist. **Agenda** shows tracked listings with known deadlines, ordered by date. Press `Enter` in either view to open the selected opportunity's details.
+**Applications** shows tracked live listings in Saved, Preparing Docs, Applied, and Interview / Result lanes. Track a listing in Discover with `a`, then press `2` to open the board. Use `/` to search, `f` for deadlines in the next seven days, and `h`/`l` or Tab to move between lanes. Press `m` to move an application, `i` to set an interview date, or `x` to archive it (`v` shows archived entries). Use Space in the document checklist, `n` to add a note, `e` to edit the selected note, `Delete` to remove it, and `Ctrl+Z` to undo the last tracking change. The checklist shows requirements available from the listing and lets you add your own.
+
+**Agenda** shows application deadlines and interview times from your tracked listings. Press `3` to open it, `f` to switch between upcoming and all events, `z` to set the display timezone, `u` to set a reminder, and `e` to export the visible events to an `.ics` file in the local Tabi directory. Press `a` to open the selected application or `o` for the original listing. Deadlines with no published closing time are shown and exported as dates. Reminders are shown when Tabi is opened and included in calendar exports for calendars that support imported alarms.
 
 Run the headless tests with `.venv-tabi/bin/python -m unittest discover -s tests`.
 
@@ -62,7 +64,7 @@ Run the headless tests with `.venv-tabi/bin/python -m unittest discover -s tests
 | --- | --- | --- |
 | [Discover](design%20tui/discover%20-%20feature%20flows/) | Eight images covering live crawl, target selection and restart, instant search, comparison, and tracking with a note. | Build first. |
 | [Sources](design%20tui/sources%20-%20feature%20flows/) | Eight images covering source health and logs, batch runs, RSS setup and validation, enable/disable, and removal with undo. | Offline manager implemented. |
-| [Application](design%20tui/application%20-%20feature%20flows/) and [Agenda](design%20tui/agenda%20-%20feature%20flows/) | Both folders are empty. The Discover mockups show entry points for them. | Basic views use the tracked opportunities and deadlines already in Tabi. |
+| [Application](design%20tui/application%20-%20feature%20flows/) and [Agenda](design%20tui/agenda%20-%20feature%20flows/) | The four-stage application board, moving stages, document readiness, adding and removing notes, and the deadline agenda. | Both views use saved tracking data and source deadlines. |
 
 ## Python stack for the crawler milestone
 
