@@ -368,8 +368,8 @@ class Discover(App[None]):
             yield Label("Global opportunities", id="masthead-title")
             yield Label("Live sources" if self.live else "Offline demo", id="demo-label")
         with Horizontal(id="navigation"):
-            yield Label("Discover")
-            yield Button("4 Sources", id="open-sources", compact=True)
+            yield Label("[1] Discover", markup=False)
+            yield Button(Text("[4] Sources"), id="open-sources", compact=True)
         with Horizontal(id="workspace"):
             with VerticalScroll(id="filters", classes="pane"):
                 yield Label("Destinations", classes="section-title")

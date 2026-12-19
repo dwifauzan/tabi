@@ -29,8 +29,10 @@ Screen {
     color: $sage;
     text-style: bold;
 }
-#navigation Label { width: 1fr; }
+#navigation Label { width: auto; margin-right: 2; }
 #open-sources, #back-discover { height: 1; border: none; color: $sage; }
+#navigation #open-sources { width: auto; background: $surface; color: $muted; text-style: none; }
+#navigation #open-sources:hover, #navigation #open-sources:focus { background: $selected; color: $sage; }
 #workspace { height: 1fr; padding: 0 1; }
 .pane { height: 1fr; border: solid $border; }
 .pane:focus-within { border: solid $sage; }

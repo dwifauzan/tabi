@@ -7,8 +7,9 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 
-from tabi.crawler import (GRANTS_ID, GRANTS_ORIGIN, INTERNSHIPS_ID, JOBS_ID, LIVE_FEEDS, SCHOLARSHIPS_ID,
-                          CrawlError, SourceCrawler, parse_grants, parse_internships, parse_jobs, parse_scholarship)
+from tabi.crawler import (GRANTS_ID, GRANTS_ORIGIN, INTERNSHIPS_ID, JAPAN_DEV_ID, JAPAN_SCHOLARSHIPS_ID,
+                          JOBS_ID, LIVE_FEEDS, METI_ID, SCHOLARSHIPS_ID, CrawlError, SourceCrawler, parse_grants,
+                          parse_internships, parse_japan_dev, parse_jobs, parse_meti_internship, parse_scholarship)
 from tabi.discover import LIVE_SOURCES, Discover
 from tabi.state import save_state
 
@@ -21,6 +22,16 @@ FIRST = b'''
 SECOND = b'''
 <ul class="grants_list"><li><h2><a href="/grants/second">Second grant</a></h2>
 <dl><dt>Location</dt><dd>Scotland</dd></dl></li></ul>
+'''
+JAPAN_DEV_PAGE = b'''
+<div class="top-job-item"><a class="job-logo__company-name">Example</a>
+<h3><a class="top-job-item__title" href="/jobs/example/software-engineer">Software Engineer</a></h3>
+<div class="job-logo__location">Tokyo</div></div>
+'''
+METI_PAGE = b'''
+<title>METI Government of JAPAN Japan Internship Program</title>
+<div class="companyBtn"><p class="top_link_btn_note">The application period closed on July 1, 2026.</p></div>
+<div class="btn_gray"><p class="top_link_btn_note">The application period closed on June 30, 2026.</p></div>
 '''
 
 
@@ -87,8 +98,40 @@ class CrawlerTest(unittest.TestCase):
             self.crawl()
         self.assertEqual(self.server.visited, ["/robots.txt", "/grants"])
 
+    def test_japan_scholarships_keep_application_status_unknown(self):
+        feed = LIVE_FEEDS[JAPAN_SCHOLARSHIPS_ID]
+        for path, provider in zip(feed.entries, ("MEXT", "JASSO"), strict=True):
+            body = f"<h1>Scholarships</h1><h2>Official ({provider}) Scholarship</h2>".encode()
+            self.server.routes[path] = (200, {"Content-Type": "text/html"}, body)
+        crawler = SourceCrawler(JAPAN_SCHOLARSHIPS_ID, origin=self.crawler.origin, pace=0)
+        entries = crawler.crawl(Event(), Event())
+        self.assertEqual(self.server.visited, ["/robots.txt", *feed.entries])
+        self.assertEqual([(item.country, item.category, item.organization, item.availability, item.deadline)
+                          for item in entries], [("JP", "SCH", "MEXT", "Check source", None),
+                                                ("JP", "SCH", "JASSO", "Check source", None)])
+
 
 class LiveAppTest(unittest.IsolatedAsyncioTestCase):
+    async def test_japan_job_and_internship_targets_dispatch_and_reload(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "user.json"
+            app = Discover(path, live=True)
+            job = parse_japan_dev(JAPAN_DEV_PAGE)[0]
+            internship = parse_meti_internship(METI_PAGE)
+            app.crawlers[JAPAN_DEV_ID].crawl = lambda *_: [job]
+            app.crawlers[METI_ID].crawl = lambda *_: [internship]
+            self.assertEqual((job.country, job.category, job.location), ("JP", "JOB", "Tokyo"))
+            self.assertEqual((internship.country, internship.category), ("JP", "INT"))
+            self.assertEqual((internship.availability, internship.deadline), ("Closed", "2026-06-30"))
+            async with app.run_test() as pilot:
+                app.apply_targets(({"JP"}, {"JOB", "INT"}, False))
+                deadline = monotonic() + 2
+                while app.crawl_queue and monotonic() < deadline:
+                    await pilot.pause(0.02)
+                self.assertEqual(app.source_health, {JAPAN_DEV_ID: "Live OK", METI_ID: "Live OK"})
+                self.assertEqual(set(app.rows), {job, internship})
+                self.assertEqual(Discover(path, live=True).listings, app.listings)
+
     async def test_target_change_discards_in_flight_batch(self):
         with TemporaryDirectory() as folder:
             app = Discover(Path(folder) / "user.json", live=True)
@@ -105,7 +148,7 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
             async with app.run_test() as pilot:
                 await pilot.press("r")
                 self.assertTrue(began.is_set())
-                app.apply_targets(({"JP"}, {"SCH"}, False))
+                app.apply_targets(({"KR"}, {"SCH"}, False))
                 release.set()
                 deadline = monotonic() + 2
                 while app.live_active is not None and monotonic() < deadline:

@@ -21,18 +21,21 @@ python3.14 -m venv .venv-tabi
 | `a`, `Ctrl+S`, `u` | Edit a listing's stage and note, save the tracking form, or undo the last tracking change |
 | `4` | Open Sources |
 
-## Run the live sources
+## Live sources and offline demo
 
 ```sh
-.venv-tabi/bin/python -m tabi --live
+.venv-tabi/bin/python -m tabi
 ```
 
-Press `r` to crawl the selected destinations and categories, or press `4` to run a specific source or all enabled sources. On an existing setup, press `c` to include the new destinations and categories in Discover. Use `o` from Discover or a listing's details to open the original page. Live and demo targets are remembered separately. The default launch command opens the offline demo.
+Tabi opens in live mode and shows any cached results for your targets. Press `r` to fetch fresh listings, or press `4` to run a specific source or all enabled sources. Press `c` to change destinations and categories. Use `o` from Discover or a listing's details to open the original page. To launch with offline sample data, use `.venv-tabi/bin/python -m tabi --demo`. Live and demo targets are remembered separately.
 
 | Category | Destination | Live source and scope |
 | --- | --- | --- |
 | Jobs | Germany | [Arbeitnow public API](https://www.arbeitnow.com/blog/job-board-api). One recent results page, filtered to recognizable German locations. The provider asks commercial users to contact it. |
 | Scholarships | United Kingdom | [Commonwealth Scholarship Commission](https://cscuk.fcdo.gov.uk/about-us/scholarships-and-fellowships/). Three official programme pages. Discover shows whether applications are open, closed, or need checking based on the available text. |
+| Scholarships | Japan | [Study in Japan](https://www.studyinjapan.go.jp/en/planning/scholarships/mext-scholarships/). Official MEXT and JASSO programme links. Confirm opening dates with the relevant embassy or institution. |
+| Jobs | Japan | [Japan Dev](https://japan-dev.com/). Jobs featured on the homepage, with employer, location, and original listing links. |
+| Internships | Japan | [METI Japan Internship Program](https://internshipprogram.go.jp/english/). One programme entry with the applicant deadline and closed status when explicitly published. |
 | Internships | Switzerland | [CERN Careers](https://careers.cern/jobs/?job-search=internship). Explicit short-term internship vacancies. |
 | Grants | United Kingdom | [GOV.UK Find a grant](https://www.find-government-grants.service.gov.uk/grants). Up to three result pages under the [published terms and licence](https://www.find-government-grants.service.gov.uk/info/terms-and-conditions). |
 

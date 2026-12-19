@@ -21,6 +21,9 @@ GRANTS_NAME = "GOV.UK Find a grant"
 JOBS_ID = "arbeitnow-de"
 SCHOLARSHIPS_ID = "commonwealth-scholarships"
 INTERNSHIPS_ID = "cern-internships"
+JAPAN_SCHOLARSHIPS_ID = "study-in-japan-scholarships"
+JAPAN_DEV_ID = "japan-dev-jobs"
+METI_ID = "meti-japan-internship"
 USER_AGENT = "Tabi/0.1 (personal opportunity crawler)"
 MAX_BYTES = 2 * 1024 * 1024
 MONTHS = "January February March April May June July August September October November December".split()
@@ -53,6 +56,14 @@ LIVE_FEEDS = {
     ), r"/scholarships/[\w-]+/?"),
     INTERNSHIPS_ID: LiveFeed("CERN Short-Term Internships", "CH", "INT", "https://careers.cern",
                              ("/jobs/?job-search=internship",), r"/jobs/short-term-internship-[\w-]+/?"),
+    JAPAN_SCHOLARSHIPS_ID: LiveFeed("Study in Japan", "JP", "SCH", "https://www.studyinjapan.go.jp", (
+        "/en/planning/scholarships/mext-scholarships/",
+        "/en/planning/scholarships/jasso-scholarships/",
+    ), r"/en/planning/scholarships/(?:mext|jasso)-scholarships/?"),
+    JAPAN_DEV_ID: LiveFeed("Japan Dev", "JP", "JOB", "https://japan-dev.com", ("/",),
+                          r"/jobs/[\w-]+/[\w-]+/?"),
+    METI_ID: LiveFeed("METI Japan Internship Program", "JP", "INT", "https://internshipprogram.go.jp",
+                      ("/english/",), r"/english/"),
 }
 
 
@@ -192,6 +203,71 @@ def parse_scholarship(document: bytes, url: str) -> Listing:
     )
 
 
+def parse_japan_scholarship(document: bytes, url: str) -> Listing:
+    path = urlsplit(url).path.rstrip("/")
+    mext = path.endswith("/mext-scholarships")
+    provider = "MEXT" if mext else "JASSO"
+    headings = BeautifulSoup(document, "html.parser").select("h2")
+    if not any(f"({provider.lower()}) scholarship" in heading.get_text(" ", strip=True).casefold()
+               for heading in headings):
+        raise CrawlError("Parsing error", f"Could not verify the {provider} scholarship page")
+    return Listing(
+        f"{JAPAN_SCHOLARSHIPS_ID}:{path}", "SCH", "JP",
+        "Japanese Government MEXT Scholarship" if mext else "JASSO Scholarships for International Students",
+        provider, "Japan", None, "Check source",
+        "See Study in Japan for programme details. Confirm application dates with the relevant embassy or institution.",
+        url=url, source_id=JAPAN_SCHOLARSHIPS_ID, availability="Check source",
+    )
+
+
+def parse_japan_dev(document: bytes) -> list[Listing]:
+    feed = LIVE_FEEDS[JAPAN_DEV_ID]
+    soup = BeautifulSoup(document, "html.parser")
+    cards = soup.select(".top-job-item")
+    if not cards:
+        raise CrawlError("Parsing error", "Could not find Japan Dev job cards")
+    listings = []
+    for card in cards:
+        link = card.select_one("h3 a.top-job-item__title[href]")
+        company = card.select_one(".job-logo__company-name")
+        if link is None or company is None or not link.get_text(strip=True) or not company.get_text(strip=True):
+            raise CrawlError("Parsing error", "Japan Dev job card is missing a title or employer")
+        url = urljoin(feed.origin, link["href"])
+        if not listing_link(JAPAN_DEV_ID, url):
+            raise CrawlError("Parsing error", "Japan Dev job card points outside the approved listing scope")
+        location = card.select_one(".job-logo__location")
+        listings.append(Listing(
+            f"{JAPAN_DEV_ID}:{urlsplit(url).path.rstrip('/')}", "JOB", "JP", link.get_text(" ", strip=True),
+            company.get_text(" ", strip=True), location.get_text(" ", strip=True) if location else "Japan",
+            None, "Check source", "See Japan Dev for job details and applications.", url=url, source_id=JAPAN_DEV_ID,
+        ))
+    return listings
+
+
+def parse_meti_internship(document: bytes) -> Listing:
+    feed = LIVE_FEEDS[METI_ID]
+    soup = BeautifulSoup(document, "html.parser")
+    if soup.title is None or "japan internship program" not in soup.title.get_text(" ", strip=True).casefold():
+        raise CrawlError("Parsing error", "Could not verify the METI internship programme page")
+    # Use the applicant notice. The company deadline can belong to a different round.
+    note = soup.select_one(".btn_gray .top_link_btn_note")
+    notice = " ".join(note.stripped_strings) if note else ""
+    deadline = None
+    status = "Check source"
+    closed = re.search(r"^the application period closed on ([a-z]+) (\d{1,2}), (20\d{2})\b", notice, re.I)
+    if closed:
+        status = "Closed"
+        try:
+            deadline = date(int(closed[3]), MONTHS.index(closed[1].title()) + 1, int(closed[2])).isoformat()
+        except ValueError:
+            pass
+    return Listing(
+        METI_ID, "INT", "JP", feed.name, "METI", "Japan", deadline, "Check source",
+        "See the official METI programme for applicant eligibility and the next application round.",
+        url=feed.origin + feed.entries[0], source_id=METI_ID, availability=status,
+    )
+
+
 def parse_internships(document: bytes) -> list[Listing]:
     feed = LIVE_FEEDS[INTERNSHIPS_ID]
     soup = BeautifulSoup(document, "html.parser")
@@ -308,6 +384,12 @@ class SourceCrawler:
                     raise CrawlError("Parsing error", "Could not decode the Arbeitnow response") from error
             elif self.source_id == SCHOLARSHIPS_ID:
                 listings = [parse_scholarship(page, url)]
+            elif self.source_id == JAPAN_SCHOLARSHIPS_ID:
+                listings = [parse_japan_scholarship(page, url)]
+            elif self.source_id == JAPAN_DEV_ID:
+                listings = parse_japan_dev(page)
+            elif self.source_id == METI_ID:
+                listings = [parse_meti_internship(page)]
             else:
                 listings = parse_internships(page)
             results.update((listing.id, listing) for listing in listings)
