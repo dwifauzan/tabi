@@ -5,6 +5,10 @@ COUNTRIES = {"JP": "Japan", "KR": "South Korea", "DE": "Germany", "Remote": "Rem
              "GB": "United Kingdom", "CH": "Switzerland"}
 CATEGORIES = {"JOB": "Jobs", "SCH": "Scholarships", "INT": "Internships", "GRT": "Grants"}
 
+# Rich treats markup and terminal control characters separately. Keep ordinary line breaks in descriptions.
+_DISPLAY_CONTROLS = dict.fromkeys([*range(32), *range(127, 160), *range(0xD800, 0xE000)])
+del _DISPLAY_CONTROLS[10]
+
 
 @dataclass(frozen=True)
 class Listing:
@@ -23,6 +27,16 @@ class Listing:
     source_id: str | None = None
     availability: str | None = None
     language_test_required: bool | None = None
+
+    def __post_init__(self) -> None:
+        for field in ("title", "organization", "location", "compensation", "description", "duration", "documents"):
+            value = getattr(self, field)
+            if isinstance(value, str):
+                clean = value.translate(_DISPLAY_CONTROLS)
+                if field != "description":
+                    clean = clean.replace("\n", " ")
+                if clean != value:
+                    object.__setattr__(self, field, clean)
 
 
 LISTINGS = (

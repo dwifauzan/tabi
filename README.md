@@ -75,6 +75,8 @@ Check the original listing for current availability, eligibility, and dates.
 
 Use **Website** to restore a removed website with a built-in adapter. A regular job-board URL needs an adapter in `tabi/crawler.py`. RSS and Atom fetches use public standard-port HTTP(S), follow same-origin redirects, and import up to 100 items per run. Use a feed's final URL if it redirects to a different host.
 
+RSS listing details show the destination hostname. Tabi asks for confirmation before opening a different host and checks that the destination resolves to public addresses before handing it to the browser.
+
 In **Sources**, `/` searches, `Space` toggles the selected source, `r` runs it, and `R` runs every enabled source. Use `p` to pause or resume and `s` to stop after the current source. Press `e` for errors only, `f` to toggle log following, `y` to copy the visible log, or `o` to open the selected source. Press `d` to remove a source and `Ctrl+Z` to undo the last source edit. Removed sources restore disabled, and stored listings and notes are retained.
 
 **Applications** shows tracked live listings in Saved, Preparing Docs, Applied, and Interview / Result lanes. Track a listing in Discover with `a`, then press `2` to open the board. Use `/` to search, `f` for deadlines in the next seven days, and `h`/`l` or Tab to move between lanes. Press `m` to move an application, `i` to set an interview date, or `x` to archive it (`v` shows archived entries). Use Space in the document checklist, `n` to add a note, `e` to edit the selected note, `Delete` to remove it, and `Ctrl+Z` to undo the last tracking change. The checklist shows requirements available from the listing and lets you add your own.
@@ -93,4 +95,4 @@ Original design references are in [Discover](design%20tui/discover%20-%20feature
 
 ## JSON storage
 
-Tabi stores targets, bookmarks, and notes in `.tabi/user.json`, and source settings in `.tabi/sources.json` for demo mode or `.tabi/sources-live.json` for live mode. Successful live results are merged and saved in `.tabi/listings.json`. Tabi replaces the files atomically and preserves unreadable files for recovery. Run one writable instance at a time. Demo crawl results and session logs live in memory.
+Tabi stores targets, bookmarks, and notes in `.tabi/user.json`, and source settings in `.tabi/sources.json` for demo mode or `.tabi/sources-live.json` for live mode. Successful live results are merged and saved in `.tabi/listings.json`. The cache keeps all bookmarked and tracked listings plus up to 2,000 other recently fetched listings within a 16 MiB budget for untracked listing data. Tabi replaces the files atomically and preserves unreadable files for recovery. Run one writable instance at a time. Demo crawl results and session logs live in memory.

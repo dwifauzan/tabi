@@ -1,16 +1,20 @@
 import json
 import unittest
 from dataclasses import asdict
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
+from unittest.mock import patch
 
 from tabi.crawler import (GRANTS_ID, GRANTS_ORIGIN, INTERNSHIPS_ID, JAPAN_DEV_ID, JAPAN_SCHOLARSHIPS_ID,
                           JOBS_ID, LIVE_FEEDS, METI_ID, SCHOLARSHIPS_ID, CrawlError, SourceCrawler, parse_grants,
                           parse_internships, parse_japan_dev, parse_jobs, parse_meti_internship, parse_scholarship)
 from tabi.discover import LIVE_SOURCES, Discover
+from tabi.rss import RSSCrawler
+from tabi.sources import Source
 from tabi.state import save_state
 
 
@@ -38,12 +42,17 @@ METI_PAGE = b'''
 class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.visited.append(self.path)
+        if self.path == self.server.delayed_path:
+            self.server.release_headers.wait(3)
         status, headers, body = self.server.routes[self.path]
-        self.send_response(status)
-        for name, value in headers.items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def log_message(self, *_args):
         pass
@@ -54,6 +63,8 @@ class CrawlerTest(unittest.TestCase):
         self.addCleanup(self.close_server)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
         self.server.visited = []
+        self.server.delayed_path = None
+        self.server.release_headers = Event()
         self.server.routes = {
             "/robots.txt": (404, {}, b""),
             "/grants": (200, {"Content-Type": "text/html"}, FIRST),
@@ -64,6 +75,7 @@ class CrawlerTest(unittest.TestCase):
         self.crawler = SourceCrawler(origin=f"http://127.0.0.1:{self.server.server_port}", pace=0)
 
     def close_server(self):
+        self.server.release_headers.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
@@ -97,6 +109,31 @@ class CrawlerTest(unittest.TestCase):
         with self.assertRaisesRegex(CrawlError, "Retry-After"):
             self.crawl()
         self.assertEqual(self.server.visited, ["/robots.txt", "/grants"])
+
+    def test_deadline_includes_response_headers(self):
+        self.server.delayed_path = "/robots.txt"
+        with patch("tabi.crawler.REQUEST_SECONDS", 0.3):
+            started = monotonic()
+            with self.assertRaisesRegex(CrawlError, "time limit"):
+                self.crawl()
+            self.assertLess(monotonic() - started, 2)
+        self.assertEqual(self.server.visited, ["/robots.txt"])
+
+    def test_rss_fetch_reads_and_times_out_using_the_shared_transport(self):
+        url = "http://jobs.example/feed"
+        self.server.routes["/feed"] = (200, {"Content-Type": "application/rss+xml"}, b"<rss/>")
+        crawler = RSSCrawler(Source(url, "Jobs", url, "JP", "JOB"))
+
+        def connect(host, _port, **kwargs):
+            return HTTPConnection(host, self.server.server_port, **kwargs)
+
+        with (patch("tabi.rss.HTTPConnection", side_effect=connect),
+              patch("tabi.rss.public_address", return_value="127.0.0.1"),
+              patch("tabi.rss.REQUEST_SECONDS", 0.3)):
+            self.assertEqual(crawler.fetch(url, lambda: None, Event()), (b"<rss/>", url))
+            self.server.delayed_path = "/feed"
+            with self.assertRaisesRegex(CrawlError, "time limit"):
+                crawler.fetch(url, lambda: None, Event())
 
     def test_japan_scholarships_keep_application_status_unknown(self):
         feed = LIVE_FEEDS[JAPAN_SCHOLARSHIPS_ID]

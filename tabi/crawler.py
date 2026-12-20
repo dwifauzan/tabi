@@ -3,16 +3,18 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from email.utils import parsedate_to_datetime
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from threading import Event
 from time import monotonic, time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
 
 from .fixtures import Listing
+from .network import REQUEST_SECONDS, RequestBudget
 
 
 GRANTS_ORIGIN = "https://www.find-government-grants.service.gov.uk"
@@ -80,6 +82,30 @@ class CrawlCancelled(Exception):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class TimedHTTP(HTTPHandler):
+    def __init__(self, budget: RequestBudget) -> None:
+        super().__init__()
+        self.budget = budget
+
+    def connection(self, protocol, host, **kwargs):
+        connection = protocol(host, **kwargs)
+        connection._create_connection = self.budget.connect
+        return connection
+
+    def http_open(self, request):
+        return self.do_open(lambda host, **kwargs: self.connection(HTTPConnection, host, **kwargs), request)
+
+
+class TimedHTTPS(HTTPSHandler):
+    def __init__(self, http: TimedHTTP) -> None:
+        super().__init__()
+        self.http = http
+
+    def https_open(self, request):
+        return self.do_open(lambda host, **kwargs: self.http.connection(HTTPSConnection, host, **kwargs),
+                            request, context=self._context)
 
 
 def listing_link(source_id: str | None, url: str, origin: str | None = None) -> bool:
@@ -299,38 +325,41 @@ class SourceCrawler:
         self.feed = LIVE_FEEDS[source_id]
         self.origin = origin or self.feed.origin
         self.pace = pace
-        self.opener = build_opener(NoRedirect())
         self.next_request = 0.0
         self.retry_at = 0.0
 
-    def fetch(self, url: str, content_types: tuple[str, ...], wait, robots: RobotFileParser | None = None) -> bytes:
+    def fetch(self, url: str, content_types: tuple[str, ...], wait, cancel: Event,
+              robots: RobotFileParser | None = None) -> bytes:
         base = urlsplit(self.origin)
         paths = ("/robots.txt",) if robots is None else tuple(urlsplit(entry).path for entry in self.feed.entries)
-        for _ in range(6):
+        wait(max(0.0, self.next_request - monotonic()))
+        budget = RequestBudget(cancel, monotonic() + REQUEST_SECONDS)
+        http = TimedHTTP(budget)
+        opener = build_opener(NoRedirect(), http, TimedHTTPS(http))
+        for hop in range(6):
             parsed = urlsplit(url)
             if (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc) or parsed.path not in paths:
                 raise CrawlError("Blocked URL", "Link or redirect outside the approved crawl scope")
             if robots is not None and not robots.can_fetch(USER_AGENT, url):
                 raise CrawlError("Robots denied", "robots.txt disallows this page")
-            wait(max(0.0, self.next_request - monotonic()))
+            if hop:
+                wait(max(0.0, self.next_request - monotonic()))
             if time() < self.retry_at:
                 raise CrawlError("Rate limited", "Waiting for the server's Retry-After interval")
             self.next_request = monotonic() + self.pace
             try:
                 request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": ", ".join(content_types)})
-                with self.opener.open(request, timeout=8) as response:
+                with budget, opener.open(request, timeout=min(8, budget.remaining())) as response:
+                    budget.remaining()
                     if response.headers.get_content_type() not in content_types:
                         raise CrawlError("Unexpected content", "Response type does not match the requested resource")
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise CrawlError("Unexpected content", "Unsupported response encoding")
-                    data = bytearray()
-                    expires = monotonic() + 15
-                    while chunk := response.read1(65536):
-                        data.extend(chunk)
-                        limit = MAX_BYTES if robots is None else self.feed.max_bytes
-                        if len(data) > limit or monotonic() > expires:
-                            raise CrawlError("Response limit", "Response exceeded the size or time limit")
-                    return bytes(data)
+                    limit = MAX_BYTES if robots is None else self.feed.max_bytes
+                    try:
+                        return budget.read(response, limit)
+                    except ValueError as error:
+                        raise CrawlError("Response limit", str(error)) from error
             except HTTPError as error:
                 with error:
                     if error.code in (301, 302, 303, 307, 308) and error.headers.get("Location"):
@@ -350,7 +379,11 @@ class SourceCrawler:
                         raise CrawlError("Rate limited", f"HTTP {error.code}; cooldown applied") from error
                     status = "Robots unavailable" if robots is None else "HTTP error"
                     raise CrawlError(status, f"HTTP {error.code}") from error
-            except (URLError, TimeoutError, OSError) as error:
+            except (OSError, HTTPException) as error:
+                if cancel.is_set():
+                    raise CrawlCancelled from error
+                if monotonic() >= budget.expires:
+                    raise CrawlError("Response limit", "Request exceeded its time limit") from error
                 status = "Robots unavailable" if robots is None else "Network error"
                 raise CrawlError(status, f"Could not fetch {parsed.path}") from error
         raise CrawlError("Redirect limit", "Too many redirects")
@@ -365,7 +398,7 @@ class SourceCrawler:
 
         robots_url = self.origin + "/robots.txt"
         rules = RobotFileParser(robots_url)
-        robots = self.fetch(robots_url, ("text/plain",), wait)
+        robots = self.fetch(robots_url, ("text/plain",), wait, cancel)
         rules.parse(robots.decode("utf-8", errors="replace").splitlines())
         results: dict[str, Listing] = {}
         seen = set()
@@ -373,7 +406,7 @@ class SourceCrawler:
         while pending and len(seen) < self.feed.max_pages:
             url = pending.pop(0)
             seen.add(url)
-            page = self.fetch(url, (self.feed.content_type,), wait, rules)
+            page = self.fetch(url, (self.feed.content_type,), wait, cancel, rules)
             next_link = None
             if self.source_id == GRANTS_ID:
                 listings, next_link = parse_grants(page, self.origin)

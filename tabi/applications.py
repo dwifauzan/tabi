@@ -453,7 +453,7 @@ class Applications(ModalScreen[None]):
         checklist = self.query_one("#tracking-documents", SelectionList)
         highlighted = checklist.highlighted or 0
         with checklist.prevent(SelectionList.SelectedChanged):
-            checklist.clear_options().add_options((doc, doc, doc in checked) for doc in docs)
+            checklist.clear_options().add_options((Text(doc), doc, doc in checked) for doc in docs)
             checklist.highlighted = min(highlighted, len(docs) - 1) if docs else None
         self.query_one("#documents-label", Label).update(
             f"Documents · {len(checked.intersection(docs))}/{len(docs)} ready" if docs else "Documents · No requirements listed")

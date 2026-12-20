@@ -303,4 +303,7 @@ class Sources(ModalScreen[None]):
 
     def action_open_portal(self) -> None:
         if (source := self.selected_source()) and public_url(source.url):
-            open_browser(source.url)
+            if source.id == source.url:
+                self.app.open_feed_link(source.url, source.url)
+            else:
+                open_browser(source.url)

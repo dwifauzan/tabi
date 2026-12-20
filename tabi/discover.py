@@ -1,8 +1,11 @@
 from collections import deque
 from dataclasses import asdict, replace
 from datetime import date, datetime
+from json import dumps
 from pathlib import Path
 from threading import Event
+from time import monotonic
+from urllib.parse import urlsplit
 from webbrowser import open as open_browser
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,17 +20,20 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
-from .applications import Applications, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
+from .applications import Applications, Choose, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
 from .navigation import Navigation
-from .rss import RSSCrawler, public_url, rss_listing_link
+from .network import RequestBudget
+from .rss import RSSCrawler, public_address, public_url, rss_id_prefix, rss_listing_link
 from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
 from .state import load_state, save_state
 
 
 LIVE_SOURCES = {key: Source(key, feed.name, feed.origin + feed.entries[0], feed.country, feed.category)
                 for key, feed in LIVE_FEEDS.items()}
+UNTRACKED_CACHE_LIMIT = 2000
+UNTRACKED_CACHE_BYTES = 16 * 1024 * 1024
 
 
 def deadline_text(listing: Listing, pattern: str = "%d %b %Y") -> str:
@@ -67,7 +73,8 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     if listing.url and listing.source_id in LIVE_FEEDS:
         text.append(f"\n\nSource: {LIVE_FEEDS[listing.source_id].name} · o opens listing", style="#b0bdb4")
     elif listing.url:
-        text.append("\n\nSource: RSS / Atom · o opens listing", style="#b0bdb4")
+        host = urlsplit(listing.url).hostname
+        text.append(f"\n\nSource: RSS / Atom · opens {host}", style="#b0bdb4")
     if tracked:
         text.append(f"\n\nApplication · {stage_name(tracked['stage'])}", style="bold #c4d8af")
         if notes := notes_for(tracked):
@@ -171,14 +178,13 @@ class Details(ModalScreen[None]):
 
     def __init__(self, listing: Listing, saved: bool, tracked: dict[str, str] | None) -> None:
         super().__init__()
-        self.url = listing.url
-        self.source_id = listing.source_id
+        self.listing = listing
         self.content = listing_details(listing, saved, tracked)
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="dialog", id="detail-dialog"):
             yield Static(self.content)
-            if self.url and openable(self.source_id, self.url):
+            if self.listing.url and openable(self.listing.source_id, self.listing.url):
                 yield Button("Open original listing", id="details-open-original")
             yield Button("Back to results", id="close-details")
 
@@ -188,8 +194,7 @@ class Details(ModalScreen[None]):
 
     @on(Button.Pressed, "#details-open-original")
     def action_open_original(self) -> None:
-        if self.url and openable(self.source_id, self.url):
-            open_browser(self.url)
+        self.app.open_listing_url(self.listing)
 
 
 class Compare(ModalScreen[tuple[str, Listing] | None]):
@@ -323,6 +328,9 @@ class Discover(App[None]):
         self.agenda_timezone = "UTC"
         self.remember_targets = True
         self.restore_state()
+        if live:
+            self.migrate_rss_references()
+            self.prune_listings()
         self.saved_only = False
         self.rows: list[Listing] = []
         self.compact: bool | None = None
@@ -361,10 +369,60 @@ class Discover(App[None]):
                             listing.description, listing.duration, listing.documents))):
                     raise ValueError("Invalid cached listing")
                 deadline_text(listing)
-            return {listing.id: listing for listing in listings}
+            cache = {}
+            for listing in listings:
+                if listing.source_id not in LIVE_SOURCES:
+                    legacy_prefix = f"{listing.source_id}:"
+                    if listing.id.startswith(legacy_prefix):
+                        entry = listing.id[len(legacy_prefix):]
+                        listing = replace(listing, id=rss_id_prefix(listing.source_id) + entry)
+                cache[listing.id] = listing
+            return cache
         except (OSError, TypeError, ValueError):
             self.listing_error = True
             return {}
+
+    def migrate_rss_references(self) -> None:
+        # The cache retains the entry ID, so an interrupted save can retry the preference migration.
+        candidates: dict[str, list[str]] = {}
+        for listing in self.listings.values():
+            if listing.source_id in LIVE_SOURCES:
+                continue
+            prefix = rss_id_prefix(listing.source_id)
+            if listing.id.startswith(prefix):
+                old_id = f"{listing.source_id}:{listing.id[len(prefix):]}"
+                if old_id in self.bookmarks:
+                    candidates.setdefault(old_id, []).append(listing.id)
+        for old_id, matches in candidates.items():
+            if len(matches) != 1:
+                continue
+            new_id = matches[0]
+            if old_id in self.tracked:
+                if new_id in self.tracked and self.tracked[new_id] != self.tracked[old_id]:
+                    continue
+                self.tracked[new_id] = self.tracked.pop(old_id)
+            self.bookmarks.remove(old_id)
+            self.bookmarks.add(new_id)
+
+    def prune_listings(self) -> None:
+        protected = self.bookmarks | self.tracked.keys()
+        untracked = 0
+        remaining_bytes = UNTRACKED_CACHE_BYTES
+        expired = []
+        for key in reversed(self.listings):
+            if key in protected:
+                continue
+            if untracked >= UNTRACKED_CACHE_LIMIT:
+                expired.append(key)
+                continue
+            size = len(dumps(asdict(self.listings[key]), ensure_ascii=False, indent=2).encode("utf-8"))
+            if size > remaining_bytes:
+                expired.append(key)
+                continue
+            untracked += 1
+            remaining_bytes -= size
+        for key in expired:
+            del self.listings[key]
 
     def restore_state(self) -> None:
         try:
@@ -585,10 +643,40 @@ class Discover(App[None]):
             self.open_listing_url(listing)
 
     def open_listing_url(self, listing: Listing) -> None:
-        if listing.url and openable(listing.source_id, listing.url):
+        if listing.url and listing_link(listing.source_id, listing.url):
             open_browser(listing.url)
+        elif listing.url and rss_listing_link(listing.source_id, listing.url):
+            self.open_feed_link(listing.url, listing.source_id)
         else:
             self.notify("No original listing link is available.")
+
+    def open_feed_link(self, url: str, source_url: str) -> None:
+        if not public_url(url) or not public_url(source_url):
+            return
+        parts = urlsplit(url)
+        host = parts.hostname
+        source_host = urlsplit(source_url).hostname
+
+        def confirm(choice: str | None) -> None:
+            if choice != "Open in browser":
+                return
+
+            def check() -> None:
+                try:
+                    budget = RequestBudget(Event(), monotonic() + 5)
+                    public_address(host, 443 if parts.scheme == "https" else 80, budget)
+                except (CrawlError, OSError):
+                    self.call_from_thread(self.notify, f"Could not verify {host} as a public host.", severity="error")
+                else:
+                    self.call_from_thread(open_browser, url)
+
+            self.run_worker(check, thread=True)
+
+        if host.rstrip(".") != source_host.rstrip("."):
+            self.push_screen(Choose("Open external listing?", f"Feed: {source_host}\nDestination: {host}",
+                                    ("Stay in Tabi", "Open in browser")), confirm)
+        else:
+            confirm("Open in browser")
 
     @on(Input.Changed, "#search")
     def search_changed(self) -> None:
@@ -668,7 +756,7 @@ class Discover(App[None]):
             action, listing = choice
             if action == "details":
                 if listing.url and openable(listing.source_id, listing.url):
-                    open_browser(listing.url)
+                    self.open_listing_url(listing)
                 else:
                     self.open_listing_details(listing)
             else:
@@ -912,7 +1000,11 @@ class Discover(App[None]):
             message = f"{name} · {event.error} · cached listings kept"
         else:
             new = sum(listing.id not in self.listings for listing in event.listings)
-            self.listings.update((listing.id, listing) for listing in event.listings)
+            for listing in event.listings:
+                self.listings.pop(listing.id, None)
+                self.listings[listing.id] = listing
+            self.prune_listings()
+            self.compare_ids = [key for key in self.compare_ids if key in self.listings]
             self.source_health[source_id] = "Live OK"
             message = f"{name} · {len(event.listings)} seen · {new} new"
             if self.listing_error:
