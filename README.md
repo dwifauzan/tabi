@@ -12,7 +12,7 @@ python3.14 -m venv .venv-tabi
 .venv-tabi/bin/python -m tabi
 ```
 
-Tabi opens in live mode. Press **c** to choose destinations and categories, **r** to fetch fresh listings, and **a** to track the selected opportunity. Use `--demo` to explore the interface offline.
+Tabi opens in live mode. Press **c** to choose destinations and categories, **r** to refresh listings from the matching enabled sources, and **a** to track the selected opportunity. The refresh bar shows how many sources match and what the last run found. Use `--demo` to explore the interface offline.
 
 ## Screenshots
 
@@ -35,7 +35,7 @@ Captured from the running TUI in offline demo mode, with example tracking data.
 
 **Sources**
 
-![Tabi Sources showing source health, the add-feed form, and crawl logs](docs/screenshots/sources.png)
+![Tabi Sources showing source health, run and retry controls, and crawl logs](docs/screenshots/sources.png)
 
 </details>
 
@@ -53,7 +53,7 @@ Captured from the running TUI in offline demo mode, with example tracking data.
 
 ## Live sources and offline demo
 
-Discover shows cached results for your selected targets. In **Sources** (`4`), run one source or all enabled sources. Press `o` in Discover or in a listing’s details to open the original page. Live and demo targets are remembered separately.
+Discover keeps cached results visible during a refresh. If a source fails, use **View Sources** to see the error and retry. **Run all enabled** in Sources (`4`) includes enabled sources outside your Discover targets. Press `o` in Discover or in a listing’s details to open the original page. Live and demo targets are remembered separately.
 
 | Category | Destination | Live source and scope |
 | --- | --- | --- |

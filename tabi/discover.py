@@ -300,7 +300,7 @@ class Discover(App[None]):
         Binding("v", "compare", "Compare"),
         Binding("a", "track", "Track / note"),
         Binding("u", "undo_tracking", "Undo tracking", show=False),
-        Binding("r", "crawl", "Crawl"),
+        Binding("r", "crawl", "Refresh listings"),
         Binding("o", "open_original", "Open source", show=False),
         Binding("4", "sources", "Sources"),
         Binding("2", "section(2)", "Applications", show=False),
@@ -323,6 +323,7 @@ class Discover(App[None]):
         self.categories = set(CATEGORIES)
         self.listing_path = state_path.with_name("listings.json")
         self.listing_error = False
+        self.source_last_success: dict[str, str] = {}
         self.listings = self.restore_live_listings() if live else {listing.id: listing for listing in LISTINGS}
         self.bookmarks: set[str] = set()
         self.tracked: dict[str, dict] = {}
@@ -341,12 +342,15 @@ class Discover(App[None]):
         self.crawl_timer: Timer | None = None
         self.crawl_queue: list[str] = []
         self.crawl_finished = 0
+        self.crawl_failed = 0
+        self.crawl_new = 0
+        self.crawl_stopping = False
         self.crawl_paused = False
         self.sources = dict(LIVE_SOURCES if live else DEMO_SOURCES)
         self.source_path = state_path.with_name("sources-live.json" if live else "sources.json")
         self.source_error = False
         self.source_health: dict[str, str] = {}
-        self.source_last_run: dict[str, str] = {}
+        self.source_failures: set[str] = set()
         self.source_logs: deque[tuple[bool, str]] = deque(maxlen=40)
         self.source_undo: tuple[str, Source | None] | None = None
         self.crawlers = {key: SourceCrawler(key) for key in LIVE_FEEDS} if live else {}
@@ -356,7 +360,8 @@ class Discover(App[None]):
 
     def restore_live_listings(self) -> dict[str, Listing]:
         try:
-            records = load_state(self.listing_path).get("listings", [])
+            cache_state = load_state(self.listing_path)
+            records = cache_state.get("listings", [])
             if not isinstance(records, list):
                 raise ValueError("Expected a listings array")
             listings = [Listing(**record) for record in records]
@@ -381,6 +386,15 @@ class Discover(App[None]):
                         entry = listing.id[len(legacy_prefix):]
                         listing = replace(listing, id=rss_id_prefix(listing.source_id) + entry)
                 cache[listing.id] = listing
+            successes = cache_state.get("source_last_success", {})
+            if isinstance(successes, dict):
+                for key, value in successes.items():
+                    if isinstance(value, str):
+                        try:
+                            checked = datetime.fromisoformat(value)
+                        except ValueError:
+                            continue
+                        self.source_last_success[key] = checked.isoformat(timespec="minutes")
             return cache
         except (OSError, TypeError, ValueError):
             self.listing_error = True
@@ -503,9 +517,14 @@ class Discover(App[None]):
                 with Horizontal(id="result-views"):
                     yield Button("All", id="all-view", classes="active-view")
                     yield Button("Saved", id="saved-view")
+                    yield Button("Refresh listings", id="refresh-listings", variant="success")
+                yield Static(id="refresh-scope", markup=False)
                 yield Input(placeholder="Search title, organization, keyword…", id="search")
                 yield DataTable(cursor_type="row", zebra_stripes=True, id="listings")
-                yield Static("No matching opportunities.", id="empty")
+                with Vertical(id="empty"):
+                    yield Static("No matching opportunities.", id="empty-message", markup=False)
+                    yield Button("Clear search", id="clear-search", compact=True)
+                    yield Button("View Sources", id="empty-sources", compact=True)
                 yield Label(id="result-count")
             with Vertical(id="details", classes="pane"):
                 yield Label("Selected opportunity", classes="section-title")
@@ -517,16 +536,16 @@ class Discover(App[None]):
                 yield Button("Open original listing", id="open-original", compact=True)
         with Vertical(id="crawl-status"):
             with Horizontal(id="crawl-overview"):
-                yield Label("Live ready" if self.live else "Demo ready", id="crawl-label")
+                yield Label("Live" if self.live else "Demo", id="crawl-label")
                 yield ProgressBar(total=1, show_eta=False, id="crawl-meter")
-                yield Static("Press r to crawl matching sources." if self.live else "Press r to run a simulated crawl.",
-                             id="crawl-progress", markup=False)
-            yield Static(id="crawl-activity", markup=False)
+                yield Static("Refresh listings to check matching sources.", id="crawl-progress", markup=False)
+                yield Button("View Sources 4", id="crawl-sources", compact=True, classes="crawl-help")
         yield Footer()
 
     def on_mount(self) -> None:
         self.update_layout(self.size.width)
         self.update_targets()
+        self.query_one("#crawl-sources", Button).display = False
         self.query_one(DataTable).focus()
         if self.state_error:
             self.notify("Could not read Discover preferences. Changes are session-only.", severity="error")
@@ -567,6 +586,25 @@ class Discover(App[None]):
                       for code, name in CATEGORIES.items()]
         self.query_one("#target-list", Static).update(
             "\n".join([*destinations, "", "Opportunity types", *categories])
+        )
+        self.update_refresh_scope()
+
+    def matches_source_targets(self, source: Source) -> bool:
+        return source.country in self.countries and source.category in self.categories
+
+    def matching_source_ids(self) -> list[str]:
+        return [source.id for source in self.sources.values() if source.enabled and self.matches_source_targets(source)]
+
+    def update_refresh_scope(self) -> None:
+        def label(names, selected, noun):
+            values = [name for key, name in names.items() if key in selected]
+            return ", ".join(values) if len(values) < 3 else f"{len(values)} {noun}"
+
+        countries = label(COUNTRIES, self.countries, "destinations")
+        categories = label(CATEGORIES, self.categories, "types")
+        count = len(self.matching_source_ids())
+        self.default_screen.query_one("#refresh-scope", Static).update(
+            f"{countries} · {categories} · {count} enabled {'source' if count == 1 else 'sources'}"
         )
 
     def matches_targets(self, listing: Listing) -> bool:
@@ -611,7 +649,7 @@ class Discover(App[None]):
             table.add_row(*cells, height=2, key=listing.id)
             if selected and listing.id == selected.id:
                 selected_row = index
-        self.query_one("#empty", Static).display = not self.rows
+        self.update_empty_results(query)
         self.query_one("#all-view", Button).set_class(not self.saved_only, "active-view")
         saved_button = self.query_one("#saved-view", Button)
         saved_button.set_class(self.saved_only, "active-view")
@@ -628,6 +666,26 @@ class Discover(App[None]):
         self.query_one("#tracked-summary", Static).update("\n".join(
             f"{stage_name(stage)}  {sum(item['stage'] == stage and not item.get('archived') for item in self.tracked.values())}"
             for stage in STAGES))
+
+    def update_empty_results(self, query: str) -> None:
+        screen = self.default_screen
+        screen.query_one("#empty").display = not self.rows
+        missing_sources = not self.matching_source_ids()
+        if query:
+            message = "No listings match this search."
+        elif self.saved_only:
+            message = "No saved listings match your current targets and filters."
+        elif missing_sources:
+            message = "No enabled sources match your targets."
+        elif self.crawl_queue:
+            message = "Checking sources for listings…"
+        elif any(self.matches_targets(listing) for listing in self.listings.values()):
+            message = "No listings match your filters."
+        else:
+            message = "No listings for these targets yet. Refresh to check for new listings."
+        screen.query_one("#empty-message", Static).update(message)
+        screen.query_one("#clear-search", Button).display = bool(query)
+        screen.query_one("#empty-sources", Button).display = missing_sources and not query and not self.saved_only
 
     @on(DataTable.RowHighlighted, "#listings")
     def show_details(self) -> None:
@@ -704,6 +762,7 @@ class Discover(App[None]):
     def action_search(self) -> None:
         self.query_one("#search", Input).focus()
 
+    @on(Button.Pressed, "#clear-search")
     def action_clear_search(self) -> None:
         self.query_one("#search", Input).value = ""
         self.focus_results()
@@ -728,7 +787,7 @@ class Discover(App[None]):
             self.persist()
             self.update_targets()
             self.refresh_results()
-            self.action_crawl()
+            self.start_target_refresh(restart=True)
 
     @on(Button.Pressed, "#all-view, #saved-view")
     def select_view(self, event: Button.Pressed) -> None:
@@ -877,13 +936,6 @@ class Discover(App[None]):
     def log_source(self, message: str, *, error: bool = False) -> None:
         status = "ERROR" if error else "INFO"
         self.source_logs.append((error, f"{datetime.now():%H:%M:%S}  {status}  {message}"))
-        activity = self.default_screen.query_one_optional("#crawl-activity", Static)
-        if activity is not None:
-            lines = Text()
-            for index, (failed, entry) in enumerate(list(self.source_logs)[-2:]):
-                lines.append(("\n" if index else "") + entry, style="#e3b7ba" if failed else "#b0bdb4")
-            activity.update(lines)
-            activity.add_class("has-activity")
         if isinstance(self.screen, Sources) and self.screen.is_mounted:
             self.screen.update_sources()
 
@@ -902,6 +954,9 @@ class Discover(App[None]):
             self.crawl_queue.remove(key)
             if not self.crawl_queue:
                 self.stop_crawl()
+        self.update_refresh_scope()
+        query = self.default_screen.query_one("#search", Input).value.strip()
+        self.update_empty_results(query)
         self.log_source(f"{message} · {(source or previous).name}")
         if self.source_error:
             self.notify("Source settings are unreadable. This change is session-only.", severity="error")
@@ -920,28 +975,34 @@ class Discover(App[None]):
             self.source_undo = None
             self.change_source(key, previous, "Source change undone", record_undo=False)
 
+    @on(Button.Pressed, "#refresh-listings")
     def action_crawl(self) -> None:
-        if self.live_active is not None:
-            self.live_active.set()
-        if self.crawl_timer is not None:
-            self.crawl_timer.stop()
-            self.crawl_timer = None
-        self.crawl_queue.clear()
-        self.crawl_paused = False
-        self.live_pause.clear()
-        matching = [source.id for source in self.sources.values() if source.enabled
-                    and source.country in self.countries and source.category in self.categories]
+        if self.crawl_queue:
+            self.notify("Refresh in progress." if not self.crawl_paused else "Refresh paused. Resume in Sources.")
+            return
+        self.start_target_refresh()
+
+    def start_target_refresh(self, *, restart: bool = False) -> None:
+        if restart:
+            if self.live_active is not None:
+                self.live_active.set()
+            if self.crawl_timer is not None:
+                self.crawl_timer.stop()
+                self.crawl_timer = None
+            self.crawl_queue.clear()
+            self.crawl_paused = False
+            self.live_pause.clear()
+        matching = self.matching_source_ids()
         if matching:
             self.queue_sources(matching)
         else:
-            self.crawl_finished = 0
-            self.query_one("#crawl-label", Label).update("Live ready" if self.live else "Demo ready")
-            self.query_one("#crawl-meter", ProgressBar).update(total=1, progress=0)
-            self.query_one("#crawl-progress", Static).update("No enabled sources match these targets.")
+            self.crawl_finished = self.crawl_failed = self.crawl_new = 0
+            self.crawl_stopping = False
+            self.update_crawl_status("No enabled sources match your targets.", show_sources=True)
             self.log_source("No enabled sources match the Discover targets")
 
     def queue_sources(self, ids: list[str]) -> None:
-        queued = [key for key in ids if self.sources[key].enabled and key not in self.crawl_queue]
+        queued = [key for key in dict.fromkeys(ids) if self.sources[key].enabled and key not in self.crawl_queue]
         if self.live:
             for key in queued:
                 if key not in self.crawlers:
@@ -950,26 +1011,65 @@ class Discover(App[None]):
                         self.crawlers[key] = RSSCrawler(source)
                     else:
                         self.source_health[key] = "Unsupported"
+                        self.source_failures.add(key)
                         self.log_source(f"{source.name} · live adapter unavailable", error=True)
             queued = [key for key in queued if key in self.crawlers]
         if not queued:
+            self.notify("No additional enabled sources to check.")
             self.log_source("No additional enabled sources to queue.")
             return
         if not self.crawl_queue:
-            self.crawl_finished = 0
+            self.crawl_finished = self.crawl_failed = self.crawl_new = 0
+        self.crawl_stopping = False
         self.crawl_queue.extend(queued)
         mode = "live" if self.live else "demo"
         self.update_crawl_status(f"Queued {len(queued)} {mode} sources.")
         self.log_source(f"Queued {len(queued)} {mode} sources")
         self.schedule_crawl()
 
-    def update_crawl_status(self, message: str) -> None:
+    @on(Button.Pressed, "#empty-sources, #crawl-sources")
+    def open_crawl_sources(self) -> None:
+        self.show_section(4)
+
+    def update_crawl_status(self, message: str, *, show_sources: bool = False) -> None:
+        screen = self.default_screen
         total = self.crawl_finished + len(self.crawl_queue)
-        status = "paused" if self.crawl_paused else "crawl" if self.crawl_queue else "complete"
         mode = "Live" if self.live else "Demo"
-        self.query_one("#crawl-label", Label).update(f"{mode} {status}  {self.crawl_finished}/{total}")
-        self.query_one("#crawl-meter", ProgressBar).update(total=total or 1, progress=self.crawl_finished)
-        self.query_one("#crawl-progress", Static).update(message)
+        label = f"{mode} {self.crawl_finished}/{total}" if total else mode
+        screen.query_one("#crawl-label", Label).update(label)
+        screen.query_one("#crawl-meter", ProgressBar).update(total=total or 1, progress=self.crawl_finished)
+        screen.query_one("#crawl-progress", Static).update(message)
+        screen.query_one("#crawl-sources", Button).display = show_sources
+        screen.query_one("#refresh-listings", Button).label = (
+            "Refresh paused" if self.crawl_paused else "Refreshing…" if self.crawl_queue else "Refresh listings"
+        )
+        self.update_empty_results(screen.query_one("#search", Input).value.strip())
+
+    def finish_crawl_step(self, source_id: str, *, failed: bool, new: int, message: str) -> None:
+        if failed:
+            self.crawl_failed += 1
+            self.source_failures.add(source_id)
+        else:
+            self.crawl_new += new
+            self.source_failures.discard(source_id)
+        self.log_source(message, error=failed)
+        if self.crawl_queue:
+            self.update_crawl_status(f"Checking {self.sources[self.crawl_queue[0]].name}…")
+            return
+        checked = self.crawl_finished - self.crawl_failed
+        if self.crawl_failed:
+            if checked == 0:
+                cached = any(self.matches_targets(item) for item in self.listings.values())
+                message = "Couldn’t refresh · " + ("Showing saved results" if cached else "No saved results")
+            else:
+                message = f"{checked} of {self.crawl_finished} checked · {self.crawl_new} new · {self.crawl_failed} failed"
+        elif self.crawl_stopping:
+            message = f"Stopped · {checked} checked · {self.crawl_new} new"
+        else:
+            unit = "listing" if self.crawl_new == 1 else "listings"
+            message = (f"{checked} checked · {self.crawl_new} new {unit}" if self.crawl_new
+                       else "Up to date · No new listings")
+        self.update_crawl_status(message, show_sources=bool(self.crawl_failed))
 
     def schedule_crawl(self) -> None:
         if not self.crawl_queue or self.crawl_paused:
@@ -986,6 +1086,7 @@ class Discover(App[None]):
         if isinstance(crawler, RSSCrawler):
             crawler.source = self.sources[source_id]
         name = self.sources[source_id].name
+        self.update_crawl_status(f"Checking {name}…")
         cancelled = self.live_active = Event()
         self.log_source(f"{name} · fetching public results")
 
@@ -1016,7 +1117,7 @@ class Discover(App[None]):
         self.crawl_finished += 1
         source_id = event.source_id
         name = self.sources[source_id].name
-        self.source_last_run[source_id] = f"{datetime.now():%H:%M:%S}"
+        new = 0
         if event.error is not None:
             self.source_health[source_id] = event.error.status
             message = f"{name} · {event.error} · cached listings kept"
@@ -1028,17 +1129,18 @@ class Discover(App[None]):
             self.prune_listings()
             self.compare_ids = [key for key in self.compare_ids if key in self.listings]
             self.source_health[source_id] = "Live OK"
+            self.source_last_success[source_id] = datetime.now().isoformat(timespec="minutes")
             message = f"{name} · {len(event.listings)} seen · {new} new"
             if self.listing_error:
                 self.log_source("Listing cache is unreadable. Results are session-only.", error=True)
             else:
                 try:
-                    save_state(self.listing_path, {"listings": [asdict(item) for item in self.listings.values()]})
+                    save_state(self.listing_path, {"listings": [asdict(item) for item in self.listings.values()],
+                                                   "source_last_success": self.source_last_success})
                 except OSError:
                     self.log_source("Could not save the listing cache. Results are session-only.", error=True)
         self.refresh_results()
-        self.update_crawl_status(message)
-        self.log_source(message, error=event.error is not None)
+        self.finish_crawl_step(source_id, failed=event.error is not None, new=new, message=message)
         if isinstance(self.screen, Applications):
             self.screen.update_rows()
         self.schedule_crawl()
@@ -1058,12 +1160,11 @@ class Discover(App[None]):
         else:
             self.listings.update((listing.id, listing) for listing in batch)
             self.source_health[key] = "Demo OK" if batch else "No demo data"
+            self.source_last_success[key] = datetime.now().isoformat(timespec="minutes")
             message = f"{source.name} · {new} new" if batch else f"{source.name} · no demo feed data"
-        self.source_last_run[key] = f"{datetime.now():%H:%M:%S}"
         self.crawl_finished += 1
         self.refresh_results()
-        self.update_crawl_status(message)
-        self.log_source(message, error=failed)
+        self.finish_crawl_step(key, failed=failed, new=new, message=message)
         if isinstance(self.screen, Applications):
             self.screen.update_rows()
         self.schedule_crawl()
@@ -1088,6 +1189,7 @@ class Discover(App[None]):
         active_live = self.live_active is not None and not self.live_active.is_set()
         if (active_live or self.crawl_timer is not None) and self.crawl_queue:
             del self.crawl_queue[1:]
+            self.crawl_stopping = True
             if active_live:
                 self.crawl_paused = False
                 self.live_pause.clear()

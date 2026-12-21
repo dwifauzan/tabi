@@ -72,6 +72,7 @@ Button.-textual-compact:hover, Button.-textual-compact:focus { border: none; tex
 Button.active-view, #apply-targets { background: $selected; color: $sage; }
 #result-views { height: 3; padding: 0 1; }
 #result-views Button { margin-right: 1; }
+#refresh-scope { height: 1; padding: 0 1; color: $muted; text-wrap: nowrap; text-overflow: ellipsis; }
 Input { margin: 0 1; background: $surface; color: $text; border: solid $border; }
 Input:focus { border: solid $sage; }
 Input > .input--placeholder { color: $muted; }
@@ -81,21 +82,24 @@ DataTable > .datatable--header { background: $surface; color: $muted; }
 DataTable > .datatable--odd-row { background: $surface; }
 DataTable > .datatable--even-row { background: $background; }
 DataTable > .datatable--cursor { background: $selected; color: $sage; text-style: bold; }
-#empty { dock: top; margin: 7 1 0 1; padding: 1; color: $muted; background: $background; }
+#empty { dock: top; height: auto; margin: 8 1 0 1; padding: 0 1; color: $muted; background: $background; }
+#empty-message { height: auto; }
+#clear-search, #empty-sources { margin-top: 1; color: $sage; }
 #result-count { height: 1; padding: 0 1; color: $muted; }
 
 #crawl-status { height: auto; margin: 1 1 0 1; border: solid $border; background: $surface; }
 #crawl-overview { height: 1; }
 #crawl-label { width: auto; padding: 0 1; color: $amber; }
 #crawl-progress { width: 1fr; color: $muted; text-overflow: ellipsis; text-wrap: nowrap; }
-#crawl-activity { display: none; height: 2; padding: 0 1; text-overflow: ellipsis; text-wrap: nowrap; }
-#crawl-activity.has-activity { display: block; }
+#crawl-sources { color: $sage; }
 #crawl-meter { width: 24; margin-right: 1; }
 Footer { background: $background; color: $muted; }
 
 Screen.compact #filters, Screen.compact #details, Screen.compact #masthead-title { display: none; }
 Screen.compact .navigation { margin-top: 0; }
-Screen.compact #crawl-meter, Screen.compact #crawl-activity { display: none; }
+Screen.compact #crawl-meter { display: none; }
+Screen.compact #crawl-overview, Screen.compact #crawl-progress { height: auto; }
+Screen.compact #crawl-progress { text-wrap: wrap; }
 Screen.compact #crawl-status { margin-top: 0; }
 
 ModalScreen { align: center middle; background: #101617 78%; }
@@ -137,9 +141,14 @@ Sources { background: $background; align: left top; }
 #source-toolbar { height: 3; margin: 1 1 0 1; }
 #source-toolbar Label { width: 1fr; }
 #show-feed-form { margin-right: 1; }
+#source-actions { height: 1; margin: 0 1; }
+#source-actions Button { margin-right: 1; }
+#source-run-scope { height: 1; margin: 0 2 1 2; color: $muted; text-wrap: nowrap; text-overflow: ellipsis; }
 #source-workspace { height: 2fr; min-height: 10; margin: 0 1; }
-#source-list { width: 7fr; margin-right: 1; }
-#source-form { width: 3fr; min-width: 32; padding: 0 1; background: $surface; }
+#source-list { width: 7fr; }
+#source-form { display: none; width: 3fr; min-width: 32; padding: 0 1; background: $surface; }
+Sources.show-feed-form #source-form { display: block; }
+Sources.show-feed-form #source-list { margin-right: 1; }
 #source-form Input, #source-list Input { margin: 0; }
 #source-fields { height: 4; }
 #source-fields Vertical { width: 1fr; }
@@ -157,9 +166,7 @@ Sources { background: $background; align: left top; }
 Sources.compact-sources #source-workspace { min-height: 8; }
 Sources.compact-sources #source-toolbar { margin-top: 0; }
 Sources.compact-sources #source-list { margin-right: 0; }
-Sources.compact-sources #source-form { display: none; }
 Sources.compact-sources.show-feed-form #source-list { display: none; }
-Sources.compact-sources.show-feed-form #source-form { display: block; }
 Sources.compact-sources #source-run-meter { display: none; }
 
 .tracking-page { background: $background; align: left top; }

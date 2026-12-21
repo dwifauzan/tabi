@@ -111,7 +111,11 @@ class Sources(ModalScreen[None]):
         with Horizontal(id="source-toolbar"):
             yield Label("Sources & scrapers", classes="dialog-title")
             yield Button("Add source", id="show-feed-form")
-            yield Button("Run enabled", id="run-enabled")
+            yield Button("Run all enabled", id="run-enabled")
+        with Horizontal(id="source-actions"):
+            yield Button("Run selected r", id="run-selected", compact=True)
+            yield Button("Retry failed", id="retry-failed", compact=True)
+        yield Static(id="source-run-scope", markup=False)
         with Horizontal(id="source-workspace"):
             with Vertical(id="source-list", classes="pane"):
                 yield Input(placeholder="Search sources…", id="source-search")
@@ -161,8 +165,8 @@ class Sources(ModalScreen[None]):
 
     def resize_table(self) -> None:
         table = self.query_one(DataTable)
-        # The other six columns and table padding consume 60 cells.
-        width = max(18, table.size.width - 62)
+        # Reserve room for the other columns, cell padding, and scrollbar.
+        width = max(18, table.size.width - 65)
         if width != self.portal_width:
             self.portal_width = width
             self.update_sources()
@@ -187,7 +191,7 @@ class Sources(ModalScreen[None]):
         table.clear(columns=rebuild)
         if rebuild:
             for label, width in (("On", 2), ("Source / portal", self.portal_width), ("Country", 7),
-                                 ("Category", 12), ("Last run", 8), ("Items", 5), ("Health", 12)):
+                                 ("Category", 12), ("Last OK", 11), ("Items", 5), ("Health", 12)):
                 table.add_column(label, width=width)
         for index, source in enumerate(self.source_rows):
             if self.app.live:
@@ -208,13 +212,20 @@ class Sources(ModalScreen[None]):
                 health, color = "Disabled", "#b0bdb4"
             portal = Text(source.name, overflow="ellipsis", no_wrap=True)
             portal.append(f"\n{urlsplit(source.url).netloc}", style="#b0bdb4")
+            last_success = self.app.source_last_success.get(source.id)
+            last_checked = last_success[5:16].replace("T", " ") if last_success else "Never"
             table.add_row("✓" if source.enabled else "–", portal, source.country, CATEGORIES[source.category],
-                          self.app.source_last_run.get(source.id, "Never"),
+                          last_checked,
                           str(count), Text(health, style=color, overflow="ellipsis"), height=2, key=source.id)
             if selected and selected.id == source.id:
                 row = index
         table.move_cursor(row=row)
         enabled = sum(source.enabled for source in self.app.sources.values())
+        outside = sum(source.enabled and not self.app.matches_source_targets(source) for source in self.app.sources.values())
+        self.query_one("#source-run-scope", Static).update(
+            f"All enabled includes {outside} outside Discover" if outside else "All enabled sources match Discover"
+        )
+        self.query_one("#retry-failed", Button).disabled = not self.failed_sources()
         count = f"{len(self.source_rows)} shown · {enabled} enabled"
         if self.app.crawl_queue:
             status = "Paused" if self.app.crawl_paused else "Running"
@@ -260,7 +271,9 @@ class Sources(ModalScreen[None]):
     @on(Input.Submitted, "#source-search")
     def focus_table(self) -> None:
         self.remove_class("show-feed-form")
+        self.query_one("#show-feed-form", Button).label = "Add source"
         self.query_one(DataTable).focus()
+        self.call_after_refresh(self.resize_table)
 
     def action_search(self) -> None:
         self.query_one("#source-search", Input).focus()
@@ -271,7 +284,9 @@ class Sources(ModalScreen[None]):
             self.focus_table()
             return
         self.add_class("show-feed-form")
+        self.query_one("#show-feed-form", Button).label = "Close form"
         self.query_one("#feed-url", Input).focus()
+        self.call_after_refresh(self.resize_table)
 
     @on(Button.Pressed, "#add-feed")
     @on(Input.Submitted, "#feed-url")
@@ -309,7 +324,11 @@ class Sources(ModalScreen[None]):
                 break
         field.value = ""
         message.remove_class("log-error")
-        message.update(response + ".")
+        if self.app.matches_source_targets(source):
+            message.update(response + (". First check queued." if source.enabled else ". Enable it to check for listings."))
+        else:
+            message.update(f"{response} for {COUNTRIES[source.country]} · {CATEGORIES[source.category]}. "
+                           "Include these targets in Discover to see its listings.")
         if source.enabled:
             self.app.queue_sources([source.id])
 
@@ -329,6 +348,7 @@ class Sources(ModalScreen[None]):
     def action_undo(self) -> None:
         self.app.undo_source()
 
+    @on(Button.Pressed, "#run-selected")
     def action_run_selected(self) -> None:
         if source := self.selected_source():
             self.app.queue_sources([source.id])
@@ -336,6 +356,14 @@ class Sources(ModalScreen[None]):
     @on(Button.Pressed, "#run-enabled")
     def action_run_all(self) -> None:
         self.app.queue_sources([source.id for source in self.app.sources.values() if source.enabled])
+
+    def failed_sources(self) -> list[str]:
+        return [key for key, source in self.app.sources.items()
+                if source.enabled and key in self.app.source_failures and key not in self.app.crawl_queue]
+
+    @on(Button.Pressed, "#retry-failed")
+    def retry_failed(self) -> None:
+        self.app.queue_sources(self.failed_sources())
 
     @on(Button.Pressed, "#source-pause")
     def action_pause(self) -> None:

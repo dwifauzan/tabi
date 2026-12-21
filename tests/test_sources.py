@@ -79,5 +79,8 @@ class SourcesTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.5)
             self.assertEqual(app.listings, before)
             self.assertTrue(app.source_logs[-1][0])
+            self.assertFalse(screen.query_one("#retry-failed").disabled)
+            await pilot.click("#retry-failed")
+            self.assertIn("Rhein Institute:DE:SCH", app.crawl_queue)
             await pilot.press("1")
             self.assertIs(app.screen, app.default_screen)

@@ -215,14 +215,19 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
                 app.crawlers[GRANTS_ID].crawl = lambda *_: listings
                 await run()
                 self.assertEqual(app.rows, listings)
+                checked = app.source_last_success[GRANTS_ID]
+                self.assertEqual(Discover(path, live=True).source_last_success[GRANTS_ID], checked)
                 await pilot.press("b")
                 await run()
                 self.assertEqual(app.rows, listings)
+                self.assertIn("Up to date", str(app.query_one("#crawl-progress").content))
                 self.assertEqual(Discover(path, live=True).bookmarks, {listings[0].id})
                 original_cache = app.listing_path.read_bytes()
                 app.crawlers[GRANTS_ID].crawl = fail
                 await run()
                 self.assertEqual(app.source_health[GRANTS_ID], "Parsing error")
+                self.assertIn("Showing saved results", str(app.query_one("#crawl-progress").content))
+                self.assertTrue(app.query_one("#crawl-sources").display)
                 self.assertEqual(app.listing_path.read_bytes(), original_cache)
                 self.assertEqual(list(Discover(path, live=True).listings.values()), listings)
 

@@ -43,6 +43,25 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             table = app.query_one("#listings", DataTable)
             self.assertLessEqual(table.virtual_size.width, table.scrollable_content_region.width)
 
+    async def test_refresh_keeps_running_batch_and_empty_search_has_clear_action(self):
+        app = Discover(self.state_path)
+        app.countries, app.categories = {"JP"}, {"JOB"}
+        async with app.run_test(size=(100, 30)) as pilot:
+            self.assertIn("Japan · Jobs · 1 enabled source", str(app.query_one("#refresh-scope").content))
+            app.action_crawl()
+            timer = app.crawl_timer
+            self.assertIsNotNone(timer)
+            app.action_crawl()
+            self.assertIs(app.crawl_timer, timer)
+            self.assertEqual([row.id for row in app.rows], ["koyo-job"])
+            await pilot.pause(0.5)
+            self.assertIn("1 new listing", str(app.query_one("#crawl-progress").content))
+            app.query_one("#search", Input).value = "nothing-matches"
+            await pilot.pause()
+            self.assertTrue(app.query_one("#empty").display)
+            self.assertTrue(await pilot.click("#clear-search"))
+            self.assertTrue(app.rows)
+
     async def test_targets_cancel_apply_and_repeat_crawl(self):
         app = Discover(self.state_path)
         async with app.run_test(size=(132, 36)) as pilot:
