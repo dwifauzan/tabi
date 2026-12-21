@@ -104,6 +104,10 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
             app.screen.query_one("#tracking-value", Input).value = "Asia/Tokyo"
             await pilot.press("enter")
             self.assertEqual(app.screen.query_one("#deadline-list", OptionList).option_count, 2)
+            bindings = app.screen.active_bindings
+            self.assertNotIn("m", bindings)
+            self.assertNotIn("n", bindings)
+            self.assertEqual(bindings["e"].binding.description, "Export .ics")
             await pilot.press("u", "down", "enter", "e")
             exported, = self.path.parent.glob("agenda-*.ics")
             calendar = exported.read_text()
@@ -116,6 +120,17 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
         restored = Discover(self.path, live=True)
         self.assertEqual(restored.agenda_timezone, "Asia/Tokyo")
         self.assertEqual(restored.tracked[self.key]["interview_reminder"], 1)
+
+    async def test_board_shows_four_document_rows_together(self):
+        listing = replace(self.listing, documents="CV, Transcript, Portfolio, Reference letter")
+        save_state(self.path.with_name("listings.json"), {"listings": [asdict(listing)]})
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(144, 44)) as pilot:
+            await pilot.press("2")
+            frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            for document in ("CV", "Transcript", "Portfolio", "Reference letter"):
+                self.assertIn(document, frame)
+            self.assertIn("10 May · 0/4 ready", frame)
 
 
 class CalendarTest(unittest.TestCase):

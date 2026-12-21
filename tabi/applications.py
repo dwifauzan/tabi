@@ -4,6 +4,8 @@ from hashlib import sha256
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual import on
 from textual.binding import Binding
@@ -14,7 +16,7 @@ from textual.widgets import Button, Footer, Input, Label, OptionList, SelectionL
 from textual.widgets.option_list import Option
 
 from .fixtures import Listing
-from .navigation import Navigation
+from .navigation import CRAWL_PROFILE_NAME, Navigation
 
 
 STAGES = ("Saved", "Preparing Docs", "Submitted", "Interview / Result")
@@ -163,15 +165,18 @@ def calendar_text(events: list[AgendaEvent], now: datetime) -> str:
 class Choose(ModalScreen[str | None]):
     BINDINGS = [Binding("escape", "dismiss", "Cancel")]
 
-    def __init__(self, title: str, context: str, choices: tuple[str, ...], current: str | None = None) -> None:
+    def __init__(self, title: str, context: str, choices: tuple[str, ...], current: str | None = None,
+                 *, destructive: str | None = None) -> None:
         super().__init__()
         self.title_text, self.context, self.choices, self.current = title, context, choices, current
+        self.destructive = destructive
 
     def compose(self):
         with VerticalScroll(classes="dialog"):
             yield Label(self.title_text, classes="dialog-title")
             yield Static(self.context, markup=False)
-            yield OptionList(*(Option(choice, id=choice) for choice in self.choices), classes="tracking-choices")
+            yield OptionList(*(Option(Text(choice, style="#e3b7ba" if choice == self.destructive else ""), id=choice)
+                               for choice in self.choices), classes="tracking-choices")
             yield Button("Cancel", id="cancel-choice")
 
     def on_mount(self) -> None:
@@ -207,7 +212,7 @@ class EditValue(ModalScreen[str | None]):
             yield Static(id="tracking-error", markup=False)
             with Horizontal(classes="dialog-actions"):
                 yield Button("Cancel", id="cancel-value")
-                yield Button("Save", id="save-value", variant="success")
+                yield Button("Save note" if self.multiline else "Save", id="save-value", variant="success")
 
     def on_mount(self) -> None:
         self.query_one("#tracking-value").focus()
@@ -234,12 +239,13 @@ class EditValue(ModalScreen[str | None]):
 
 class Applications(ModalScreen[None]):
     BINDINGS = [
-        Binding("1,escape", "dismiss", "Discover"), Binding("2", "section(2)", "Applications"),
-        Binding("3", "section(3)", "Agenda"), Binding("g", "agenda", "Deadline agenda", show=False),
-        Binding("4", "section(4)", "Sources"),
+        Binding("1,escape", "dismiss", "Discover", show=False), Binding("2", "section(2)", "Applications", show=False),
+        Binding("3", "section(3)", "Agenda", show=False), Binding("g", "agenda", "Deadline agenda", show=False),
+        Binding("4", "section(4)", "Sources", show=False),
         Binding("slash", "search", "Search"), Binding("f", "filter", "Filter"),
         Binding("m", "move", "Move stage"), Binding("a", "application", "Application"),
-        Binding("n", "note", "Add note"), Binding("e", "edit_or_export", "Edit / export"),
+        Binding("n", "note", "Add note"), Binding("e", "edit_or_export('note')", "Edit note"),
+        Binding("e", "edit_or_export('calendar')", "Export .ics"),
         Binding("delete", "remove_note", "Remove note", show=False), Binding("ctrl+z", "undo", "Undo", show=False),
         Binding("o", "original", "Original listing"), Binding("x", "archive", "Archive", show=False),
         Binding("v", "archived", "Archived", show=False), Binding("i", "interview", "Interview", show=False),
@@ -263,9 +269,19 @@ class Applications(ModalScreen[None]):
     def zone(self) -> ZoneInfo:
         return ZoneInfo(self.app.agenda_timezone)
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "edit_or_export":
+            return parameters == (("calendar" if self.agenda else "note"),)
+        if action in ("search", "move", "note", "remove_note", "archive", "archived", "interview", "lane"):
+            return not self.agenda
+        if action == "timezone":
+            return self.agenda
+        return super().check_action(action, parameters)
+
     def compose(self):
         with Horizontal(classes="tracking-header"):
             yield Label("旅  tabi", classes="tracking-brand")
+            yield Label(f"Profile · {CRAWL_PROFILE_NAME}", id="tracking-profile", classes="profile-name")
             yield Label(id="tracking-clock", markup=False)
         yield Navigation(3 if self.agenda else 2)
         with Horizontal(classes="tracking-toolbar"):
@@ -285,25 +301,25 @@ class Applications(ModalScreen[None]):
                 with VerticalScroll(classes="tracking-panel pane"):
                     yield Label("Selected application", classes="section-title")
                     yield Static(id="tracking-detail")
-                    yield Button("Move to another stage", id="tracking-move")
+                    yield Button("Move to another stage", id="tracking-move", compact=True)
                     with Horizontal(classes="note-actions"):
-                        yield Button("Original listing", id="tracking-original")
-                        yield Button("Archive", id="tracking-archive")
+                        yield Button("Original listing", id="tracking-original", compact=True)
+                        yield Button("Archive", id="tracking-archive", compact=True)
                     with Horizontal(classes="note-actions"):
-                        yield Button("Deadline agenda", id="tracking-agenda")
-                        yield Button("Reminder", id="tracking-reminder")
-                    yield Button("Set interview date", id="tracking-interview")
+                        yield Button("Deadline agenda", id="tracking-agenda", compact=True)
+                        yield Button("Reminder", id="tracking-reminder", compact=True)
+                    yield Button("Set interview date", id="tracking-interview", compact=True)
                 with Vertical(classes="tracking-panel pane"):
                     yield Label("Documents", id="documents-label", classes="section-title")
-                    yield SelectionList(id="tracking-documents")
-                    yield Button("Add document", id="tracking-add-document")
+                    yield SelectionList(id="tracking-documents", compact=True)
+                    yield Button("Add document", id="tracking-add-document", compact=True)
                 with VerticalScroll(classes="tracking-panel pane"):
                     yield Label("Personal notes", classes="section-title")
                     yield OptionList(id="tracking-notes")
                     with Horizontal(classes="note-actions"):
-                        yield Button("Add", id="tracking-note")
-                        yield Button("Edit", id="tracking-edit-note")
-                        yield Button("Remove", id="tracking-remove-note")
+                        yield Button("Add", id="tracking-note", compact=True)
+                        yield Button("Edit", id="tracking-edit-note", compact=True)
+                        yield Button("Remove", id="tracking-remove-note", compact=True)
                     yield Label("Recent activity", classes="section-title")
                     yield Static(id="tracking-activity", markup=False)
         else:
@@ -312,9 +328,9 @@ class Applications(ModalScreen[None]):
                 with VerticalScroll(id="deadline-detail", classes="pane"):
                     yield Label("Selected deadline", classes="section-title")
                     yield Static(id="tracking-detail")
-                    yield Button("Set reminder", id="tracking-reminder")
-                    yield Button("Open application", id="tracking-application")
-                    yield Button("Original listing", id="tracking-original")
+                    yield Button("Set reminder", id="tracking-reminder", compact=True)
+                    yield Button("Open application", id="tracking-application", compact=True)
+                    yield Button("Original listing", id="tracking-original", compact=True)
         yield Static(id="tracking-summary", markup=False)
         yield Footer()
 
@@ -349,9 +365,12 @@ class Applications(ModalScreen[None]):
         finally:
             self.loading = False
 
-    def fill(self, widget: OptionList, items: list[Option], selection: str | None) -> None:
+    def fill(self, widget: OptionList, items: list[Option], selection: str | None, *, cards: bool = False) -> None:
         with widget.prevent(OptionList.OptionHighlighted):
-            widget.clear_options().add_options(items)
+            widget.clear_options().add_options(
+                [part for index, item in enumerate(items) for part in ((None, item) if index else (item,))]
+                if cards else items
+            )
             widget.highlighted = next((i for i, item in enumerate(items) if item.id == selection), 0 if items else None)
 
     def update_board(self, rows, now: datetime) -> str:
@@ -373,16 +392,16 @@ class Applications(ModalScreen[None]):
                 title.append(f"\n{listing.organization} · {listing.location}", style="#b0bdb4")
                 events = tracked_events(listing, record)
                 event = next((event for event in reversed(events) if event.kind == "Interview"), events[0] if events else None)
-                label = event.label(self.zone) if event else "Deadline not listed"
+                label = event.local_date(self.zone).strftime("%d %b") if event else "Deadline not listed"
                 if event and event.kind == "Interview":
                     label = "Interview · " + label
                 docs = documents_for(listing, record)
                 if docs:
-                    label += f" · {len(record.get('documents', []))}/{len(docs)} ready"
+                    label += f" · {len(set(record.get('documents', [])).intersection(docs))}/{len(docs)} ready"
                 title.append("\n" + label, style="#e2c99e")
                 options.append(Option(title, id=listing.id))
             self.query_one(f"#lane-label-{index}", Label).update(f"{stage_name(stage)}  {len(options)}")
-            self.fill(self.query_one(f"#lane-{index}", OptionList), options, self.selection)
+            self.fill(self.query_one(f"#lane-{index}", OptionList), options, self.selection, cards=True)
         self.query_one("#tracking-filter", Button).label = "Due this week ✓" if self.filtered else "Due this week"
         if not rows:
             return "No archived applications." if self.archived else "Track a live listing from Discover to start."
@@ -403,11 +422,14 @@ class Applications(ModalScreen[None]):
             countdown = event.remaining(now)
             if event.kind == "Application deadline" and event.listing.availability == "Closed":
                 countdown = "Closed"
-            prompt = Text(f"{event.label(self.zone)} · {countdown}\n", style="#e2c99e")
-            prompt.append(f"{event.listing.title}\n", style="bold")
-            prompt.append(event.kind + (" · Reminder set" if event.reminder is not None else ""), style="#b0bdb4")
+            heading = Table.grid(expand=True, padding=(0, 1))
+            heading.add_column(ratio=1)
+            heading.add_column(justify="right")
+            heading.add_row(Text(event.label(self.zone), style="#b0bdb4"), Text(countdown, style="#e2c99e"))
+            prompt = Group(heading, Text(event.listing.title, style="bold"),
+                           Text(event.kind + (" · Reminder set" if event.reminder is not None else ""), style="#b0bdb4"))
             options.append(Option(prompt, id=event.key))
-        self.fill(self.query_one("#deadline-list", OptionList), options, self.event_key)
+        self.fill(self.query_one("#deadline-list", OptionList), options, self.event_key, cards=True)
         self.query_one("#tracking-filter", Button).label = "Upcoming" if self.filtered else "All deadlines"
         self.query_one("#tracking-zone", Button).label = str(self.zone)
         urgent = sum(event.local_date(self.zone) <= now.date() + timedelta(days=3) for event in upcoming)
@@ -421,8 +443,8 @@ class Applications(ModalScreen[None]):
         detail = Text("Select an entry." if listing else "No entry selected.")
         if listing:
             tracked = self.app.tracked[listing.id]
-            detail = Text(stage_name(tracked["stage"]) + "\n\n", style="#c4d8af")
-            detail.append(f"{listing.title}\n\n", style="bold #efe7da")
+            detail = Text(stage_name(tracked["stage"]) + "\n", style="#c4d8af")
+            detail.append(f"{listing.title}\n", style="bold #efe7da")
             if self.agenda:
                 event = self.events.get(self.event_key)
                 if event:
@@ -599,7 +621,7 @@ class Applications(ModalScreen[None]):
         self.edit_note(new=True)
 
     @on(Button.Pressed, "#tracking-edit-note, #tracking-export")
-    def action_edit_or_export(self) -> None:
+    def action_edit_or_export(self, _context: str | None = None) -> None:
         if self.agenda:
             self.export_calendar()
         else:
@@ -619,7 +641,9 @@ class Applications(ModalScreen[None]):
                 notes.pop(index)
                 self.save_notes(listing, notes, "Personal note removed")
 
-        self.app.push_screen(Choose("Remove this note?", notes[index], ("Keep note", "Remove note")), remove)
+        self.app.push_screen(
+            Choose("Remove this note?", notes[index], ("Keep note", "Remove note"), destructive="Remove note"), remove
+        )
 
     @on(Button.Pressed, "#tracking-interview")
     def action_interview(self) -> None:

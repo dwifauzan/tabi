@@ -23,7 +23,7 @@ from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, P
 from .applications import Applications, Choose, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import Navigation
+from .navigation import CRAWL_PROFILE_NAME, Navigation
 from .network import RequestBudget
 from .rss import RSSCrawler, public_address, public_url, rss_id_prefix, rss_listing_link
 from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
@@ -60,14 +60,15 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     text = Text(heading, style="#e3b7ba")
     text.append(f"\n\n{listing.title}\n", style="bold #efe7da")
     text.append(f"{listing.organization}\n{listing.location}\n\n", style="#b0bdb4")
-    text.append("Apply by\n", style="#b0bdb4")
-    text.append(f"{deadline_text(listing)}\n\n")
+    text.append(f"Apply by  {deadline_text(listing)}\n", style="#b0bdb4")
     text.append("Funding / pay\n", style="#e3b7ba")
-    text.append(f"{listing.compensation}\n\n", style="bold #c4d8af")
-    text.append(listing.description)
+    text.append(f"{listing.compensation}\n", style="bold #c4d8af")
+    if listing.language_test_required is not None:
+        test = "required" if listing.language_test_required else "not required"
+        text.append(f"Language test  {test}\n", style="#b0bdb4")
     if documents := documents_for(listing, tracked or {}):
         completed = (tracked or {}).get("documents", [])
-        text.append("\n\nApplication checklist\n", style="#e3b7ba")
+        text.append("\nApplication checklist\n", style="#e3b7ba")
         for document in documents:
             text.append(f"{'[x]' if document in completed else '[ ]'} {document}\n")
     if listing.url and listing.source_id in LIVE_FEEDS:
@@ -80,6 +81,7 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
         if notes := notes_for(tracked):
             text.append("\nPersonal notes\n", style="#e3b7ba")
             text.append("\n\n".join(notes))
+    text.append(f"\n\n{listing.description}")
     return text
 
 
@@ -115,6 +117,7 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
                         *((name, code, code in self.categories) for code, name in CATEGORIES.items()),
                         id="categories",
                     )
+                    yield Label(f"Profile · {CRAWL_PROFILE_NAME}", classes="profile-name")
             yield Checkbox("Remember on next launch", self.remember, id="remember-targets")
             yield Static(id="target-summary")
             with Horizontal(classes="dialog-actions"):
@@ -245,7 +248,7 @@ class Compare(ModalScreen[tuple[str, Listing] | None]):
 
 
 class Track(ModalScreen[dict | None]):
-    BINDINGS = [Binding("escape", "dismiss", "Cancel"), Binding("ctrl+s", "save", "Save", priority=True)]
+    BINDINGS = [Binding("escape", "dismiss", "Cancel"), Binding("ctrl+s,ctrl+enter", "save", "Save", priority=True)]
 
     def __init__(self, listing: Listing, tracked: dict[str, str] | None) -> None:
         super().__init__()
@@ -262,11 +265,11 @@ class Track(ModalScreen[dict | None]):
             yield TextArea(self.tracked["note"], id="personal-note")
             if documents := documents_for(self.listing, self.tracked):
                 yield Label("Application checklist", classes="section-title")
-                yield SelectionList(*((name, name, name in self.tracked.get("documents", [])) for name in documents),
+                yield SelectionList(*((Text(name), name, name in self.tracked.get("documents", [])) for name in documents),
                                     id="application-checklist")
             with Horizontal(classes="dialog-actions"):
                 yield Button("Cancel", id="cancel-track")
-                yield Button("Save  Ctrl+S", id="save-track", variant="success")
+                yield Button("Track application", id="save-track", variant="success")
 
     @on(Button.Pressed, "#save-track")
     def action_save(self) -> None:
@@ -334,6 +337,7 @@ class Discover(App[None]):
         self.saved_only = False
         self.rows: list[Listing] = []
         self.compact: bool | None = None
+        self.opportunity_width = 0
         self.crawl_timer: Timer | None = None
         self.crawl_queue: list[str] = []
         self.crawl_finished = 0
@@ -490,10 +494,11 @@ class Discover(App[None]):
                 yield Static(id="target-list", markup=False)
                 yield Button("Edit targets  c", id="edit-targets")
                 yield Label("Deadline", classes="section-title")
-                yield Checkbox("Hide expired  x", id="hide-expired")
-                yield Checkbox("No language test  l", id="no-language-test")
+                yield Checkbox("Hide expired  x", compact=True, id="hide-expired")
+                yield Checkbox("No language test  l", compact=True, id="no-language-test")
                 yield Label("Your applications", classes="section-title")
                 yield Static(id="tracked-summary", markup=False)
+                yield Label(f"Profile · {CRAWL_PROFILE_NAME}", classes="profile-name")
             with Vertical(id="results", classes="pane"):
                 with Horizontal(id="result-views"):
                     yield Button("All", id="all-view", classes="active-view")
@@ -502,18 +507,21 @@ class Discover(App[None]):
                 yield DataTable(cursor_type="row", zebra_stripes=True, id="listings")
                 yield Static("No matching opportunities.", id="empty")
                 yield Label(id="result-count")
-            with VerticalScroll(id="details", classes="pane"):
+            with Vertical(id="details", classes="pane"):
                 yield Label("Selected opportunity", classes="section-title")
                 with Horizontal(id="listing-actions"):
-                    yield Button("Track", id="track-listing")
-                    yield Button("Save", id="save-listing")
-                yield Static(id="listing-details")
-                yield Button("Open original listing", id="open-original")
-        with Horizontal(id="crawl-status"):
-            yield Label("Live ready" if self.live else "Demo ready", id="crawl-label")
-            yield ProgressBar(total=1, show_eta=False, id="crawl-meter")
-            yield Static("Press r to crawl matching sources." if self.live else "Press r to run a simulated crawl.",
-                         id="crawl-progress", markup=False)
+                    yield Button("Track", id="track-listing", compact=True)
+                    yield Button("Save", id="save-listing", compact=True)
+                with VerticalScroll(id="detail-content"):
+                    yield Static(id="listing-details")
+                yield Button("Open original listing", id="open-original", compact=True)
+        with Vertical(id="crawl-status"):
+            with Horizontal(id="crawl-overview"):
+                yield Label("Live ready" if self.live else "Demo ready", id="crawl-label")
+                yield ProgressBar(total=1, show_eta=False, id="crawl-meter")
+                yield Static("Press r to crawl matching sources." if self.live else "Press r to run a simulated crawl.",
+                             id="crawl-progress", markup=False)
+            yield Static(id="crawl-activity", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -539,10 +547,17 @@ class Discover(App[None]):
 
     def update_layout(self, width: int) -> None:
         compact = width < 120
-        if compact == self.compact:
+        wide = width >= 132
+        # Reserve space for the sidebars, panel spacing, and the remaining columns.
+        opportunity_width = max(8, width - 14) if compact else width - (110 if wide else 104)
+        screen = self.default_screen
+        if (compact == self.compact and opportunity_width == self.opportunity_width
+                and wide == screen.has_class("wide-discover")):
             return
         self.compact = compact
-        self.default_screen.set_class(compact, "compact")
+        self.opportunity_width = opportunity_width
+        screen.set_class(compact, "compact")
+        screen.set_class(wide, "wide-discover")
         self.refresh_results(rebuild_columns=True)
 
     def update_targets(self) -> None:
@@ -580,7 +595,7 @@ class Discover(App[None]):
         table.clear(columns=rebuild_columns)
         if rebuild_columns:
             table.add_column("Type", width=4)
-            table.add_column("Opportunity", width=27 if self.compact else 29)
+            table.add_column("Opportunity", width=self.opportunity_width)
             if not self.compact:
                 table.add_column("Country", width=8)
                 table.add_column("Deadline", width=9)
@@ -862,6 +877,13 @@ class Discover(App[None]):
     def log_source(self, message: str, *, error: bool = False) -> None:
         status = "ERROR" if error else "INFO"
         self.source_logs.append((error, f"{datetime.now():%H:%M:%S}  {status}  {message}"))
+        activity = self.default_screen.query_one_optional("#crawl-activity", Static)
+        if activity is not None:
+            lines = Text()
+            for index, (failed, entry) in enumerate(list(self.source_logs)[-2:]):
+                lines.append(("\n" if index else "") + entry, style="#e3b7ba" if failed else "#b0bdb4")
+            activity.update(lines)
+            activity.add_class("has-activity")
         if isinstance(self.screen, Sources) and self.screen.is_mounted:
             self.screen.update_sources()
 

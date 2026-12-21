@@ -33,6 +33,16 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(DataTable).row_count, 0)
             self.assertTrue(app.query_one("#empty").display)
 
+    async def test_sidebar_labels_and_deadline_column_fit_after_resize(self):
+        app = Discover(self.state_path)
+        async with app.run_test(size=(144, 44)) as pilot:
+            await pilot.resize_terminal(120, 36)
+            frame = "\n".join(line.text for line in app.screen._compositor.render_strips())
+            for label in ("United Kingdom", "Hide expired  x", "No language test  l"):
+                self.assertIn(label, frame)
+            table = app.query_one("#listings", DataTable)
+            self.assertLessEqual(table.virtual_size.width, table.scrollable_content_region.width)
+
     async def test_targets_cancel_apply_and_repeat_crawl(self):
         app = Discover(self.state_path)
         async with app.run_test(size=(132, 36)) as pilot:

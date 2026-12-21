@@ -32,12 +32,15 @@ class SourcesTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(country.value, "DE")
             self.assertEqual(field.value, "research.example/rss")
             self.assertTrue(app.source_logs[-1][0])
+            self.assertTrue(screen.query_one("#feed-message").has_class("log-error"))
             field.value = "https://RESEARCH.example:443/rss#section"
             await pilot.press("enter")
             source = Discover(self.state_path).sources["https://research.example/rss"]
             self.assertEqual(source.country, "DE")
             self.assertFalse(source.enabled)
             self.assertFalse(app.crawl_queue)
+            self.assertEqual(screen.selected_source().id, source.id)
+            self.assertFalse(screen.query_one("#feed-message").has_class("log-error"))
             field.value = "https://research.example/rss"
             await pilot.press("enter")
             self.assertIn("already registered", app.source_logs[-1][1])
@@ -51,6 +54,7 @@ class SourcesTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.sources[disabled].enabled)
             await pilot.press("R", "p")
             self.assertTrue(app.crawl_paused)
+            self.assertEqual(str(screen.query_one("#source-pause").label), "Resume p")
             self.assertNotIn(disabled, app.crawl_queue)
             await pilot.pause(0.4)
             self.assertEqual(app.crawl_finished, 0)

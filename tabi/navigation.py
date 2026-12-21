@@ -4,6 +4,9 @@ from textual.containers import Horizontal
 from textual.widgets import Button, Label
 
 
+CRAWL_PROFILE_NAME = "global-east"
+
+
 class Navigation(Horizontal):
     def __init__(self, active: int) -> None:
         super().__init__(classes="navigation")

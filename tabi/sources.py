@@ -10,10 +10,10 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, Select, Static
 
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import Navigation
+from .navigation import CRAWL_PROFILE_NAME, Navigation
 from .rss import public_url
 
 if TYPE_CHECKING:
@@ -69,6 +69,8 @@ class RemoveSource(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(f"Remove {self.source.name}?", classes="dialog-title", markup=False)
+            yield Static(f"{urlsplit(self.source.url).hostname} · {COUNTRIES[self.source.country]} · "
+                         f"{CATEGORIES[self.source.category]}", markup=False)
             yield Static("Stored opportunities and application notes will be kept.")
             with Horizontal(classes="dialog-actions"):
                 yield Button("Cancel", id="cancel-remove")
@@ -84,13 +86,13 @@ class Sources(ModalScreen[None]):
     BINDINGS = [
         Binding("1", "dismiss", "Discover"), Binding("escape", "back", "Back", show=False),
         Binding("slash", "search", "Search"),
-        Binding("space", "toggle", "Enable / disable"), Binding("r", "run_selected", "Run selected"),
+        Binding("space", "toggle", "Toggle"), Binding("r", "run_selected", "Run selected"),
         Binding("R", "run_all", "Run enabled", key_display="R"), Binding("a", "add", "Add RSS"),
         Binding("d", "remove", "Remove"), Binding("ctrl+z", "undo", "Undo"),
-        Binding("p", "pause", "Pause / resume"), Binding("s", "stop", "Stop after current"),
-        Binding("e", "errors", "Toggle errors"),
+        Binding("p", "pause", "Pause / resume", show=False), Binding("s", "stop", "Stop after current", show=False),
+        Binding("e", "errors", "Toggle errors", show=False),
         Binding("2", "section(2)", "Applications", show=False), Binding("3", "section(3)", "Agenda", show=False),
-        Binding("f", "follow", "Follow logs"), Binding("y", "copy_logs", "Copy logs"),
+        Binding("f", "follow", "Follow logs", show=False), Binding("y", "copy_logs", "Copy logs", show=False),
         Binding("o", "open_portal", "Open portal"),
     ]
 
@@ -99,11 +101,12 @@ class Sources(ModalScreen[None]):
         self.source_rows: list[Source] = []
         self.errors_only = False
         self.follow_logs = True
+        self.portal_width = 0
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="source-nav"):
             mode = "Live" if self.app.live else "Offline demo"
-            yield Label(f"旅  tabi     Sources · {mode}")
+            yield Label(f"旅  tabi     Sources · {mode}     Profile · {CRAWL_PROFILE_NAME}")
         yield Navigation(4)
         with Horizontal(id="source-toolbar"):
             yield Label("Sources & scrapers", classes="dialog-title")
@@ -132,21 +135,37 @@ class Sources(ModalScreen[None]):
                 yield Checkbox("Enable after adding", value=True, id="feed-enabled")
                 yield Button("Add source", id="add-feed", variant="success")
                 yield Static(id="feed-message", markup=False)
-        with VerticalScroll(id="source-activity", classes="pane"):
-            yield Label("Live logs", classes="section-title", id="logs-title")
-            yield Static(id="source-logs", markup=False)
+        with Vertical(id="source-activity", classes="pane"):
+            with Horizontal(id="log-toolbar"):
+                yield Label("Live logs", id="logs-title")
+                yield Button("Errors e", id="log-errors", compact=True)
+                yield Button("Follow f", id="log-follow", compact=True)
+                yield Button("Copy y", id="log-copy", compact=True)
+            yield Static(id="log-latest", markup=False)
+            with VerticalScroll(id="log-scroll"):
+                yield Static(id="source-logs", markup=False)
+            with Horizontal(id="source-run-status"):
+                yield Label(id="source-run-label")
+                yield ProgressBar(total=1, show_eta=False, id="source-run-meter")
+                yield Button("Pause p", id="source-pause", compact=True)
+                yield Button("Stop s", id="source-stop", compact=True)
         yield Footer()
 
     def on_mount(self) -> None:
-        table = self.query_one(DataTable)
-        table.add_column("On")
-        table.add_column("Source / portal", width=24)
-        table.add_columns("Country", "Category", "Last run", "Items", "Health")
-        self.update_sources()
-        table.focus()
+        self.resize_table()
+        self.query_one(DataTable).focus()
 
     def on_resize(self, event: Resize) -> None:
         self.set_class(event.size.width < 100, "compact-sources")
+        self.call_after_refresh(self.resize_table)
+
+    def resize_table(self) -> None:
+        table = self.query_one(DataTable)
+        # The other six columns and table padding consume 60 cells.
+        width = max(18, table.size.width - 62)
+        if width != self.portal_width:
+            self.portal_width = width
+            self.update_sources()
 
     def on_screen_resume(self) -> None:
         table = self.query_one_optional(DataTable)
@@ -164,20 +183,34 @@ class Sources(ModalScreen[None]):
                         if query in f"{source.name} {source.url} {COUNTRIES[source.country]} {CATEGORIES[source.category]}".casefold()]
         table = self.query_one(DataTable)
         row = min(table.cursor_row, max(0, len(self.source_rows) - 1))
-        table.clear()
+        rebuild = not table.columns or table.ordered_columns[1].width != self.portal_width
+        table.clear(columns=rebuild)
+        if rebuild:
+            for label, width in (("On", 2), ("Source / portal", self.portal_width), ("Country", 7),
+                                 ("Category", 12), ("Last run", 8), ("Items", 5), ("Health", 12)):
+                table.add_column(label, width=width)
         for index, source in enumerate(self.source_rows):
             if self.app.live:
                 count = sum(listing.source_id == source.id for listing in self.app.listings.values())
             else:
                 count = sum(listing.id in self.app.listings for listing in FIXTURE_BATCHES.get(source.id, []))
-            health = "Queued" if source.id in self.app.crawl_queue else self.app.source_health.get(source.id, "Ready")
+            last_health = self.app.source_health.get(source.id, "Ready")
+            health, color = last_health, "#b0bdb4"
+            if last_health in ("Live OK", "Demo OK"):
+                color = "#c4d8af"
+            elif last_health not in ("Ready", "No demo data"):
+                color = "#e3b7ba"
+            if source.id in self.app.crawl_queue:
+                health, color = "Queued", "#e2c99e"
+                if self.app.crawl_queue[0] == source.id:
+                    health = "Paused" if self.app.crawl_paused else "Running"
             if not source.enabled:
-                health = "Disabled"
+                health, color = "Disabled", "#b0bdb4"
             portal = Text(source.name, overflow="ellipsis", no_wrap=True)
             portal.append(f"\n{urlsplit(source.url).netloc}", style="#b0bdb4")
             table.add_row("✓" if source.enabled else "–", portal, source.country, CATEGORIES[source.category],
                           self.app.source_last_run.get(source.id, "Never"),
-                          str(count), health, height=2, key=source.id)
+                          str(count), Text(health, style=color, overflow="ellipsis"), height=2, key=source.id)
             if selected and selected.id == source.id:
                 row = index
         table.move_cursor(row=row)
@@ -187,11 +220,26 @@ class Sources(ModalScreen[None]):
             status = "Paused" if self.app.crawl_paused else "Running"
             count += f" · {status} ({len(self.app.crawl_queue)} queued)"
         self.query_one("#source-count", Static).update(count)
-        self.query_one("#source-logs", Static).update(self.visible_logs() or "No activity to show.")
-        self.query_one("#logs-title", Label).update(
-            f"Live logs · {'Errors only' if self.errors_only else 'All sources'} · Follow {'on' if self.follow_logs else 'off'}")
+        logs = [(error, message) for error, message in self.app.source_logs if error or not self.errors_only]
+        history = Text("\n").join(Text(message, style="#e3b7ba" if error else "#b0bdb4") for error, message in logs)
+        self.query_one("#source-logs", Static).update(history if logs else "No activity to show.")
+        latest = self.query_one("#log-latest", Static)
+        latest.display = bool(logs)
+        if logs:
+            error, message = logs[-1]
+            latest.update(message)
+            latest.set_class(error, "log-error")
+        self.query_one("#log-errors", Button).set_class(self.errors_only, "active-view")
+        self.query_one("#log-follow", Button).set_class(self.follow_logs, "active-view")
+        finished = self.app.crawl_finished
+        total = finished + len(self.app.crawl_queue)
+        self.query_one("#source-run-label", Label).update(f"{finished}/{total} finished" if total else "Ready")
+        self.query_one("#source-run-meter", ProgressBar).update(total=total or 1, progress=finished)
+        self.query_one("#source-pause", Button).label = "Resume p" if self.app.crawl_paused else "Pause p"
+        self.query_one("#source-pause", Button).disabled = not self.app.crawl_queue
+        self.query_one("#source-stop", Button).disabled = not self.app.crawl_queue
         if self.follow_logs:
-            self.query_one("#source-activity", VerticalScroll).scroll_end(animate=False)
+            self.query_one("#log-scroll", VerticalScroll).scroll_end(animate=False)
 
     def visible_logs(self) -> str:
         return "\n".join(message for error, message in self.app.source_logs if error or not self.errors_only)
@@ -249,12 +297,18 @@ class Sources(ModalScreen[None]):
                                 self.query_one("#feed-category", Select).value, enabled)
         except ValueError as error:
             message.update(str(error))
+            message.add_class("log-error")
             self.app.log_source(str(error), error=True)
             field.focus()
             return
         response = "Website source added" if website else "RSS source added"
         self.app.change_source(source.id, source, response)
+        for index, row in enumerate(self.source_rows):
+            if row.id == source.id:
+                self.query_one(DataTable).move_cursor(row=index)
+                break
         field.value = ""
+        message.remove_class("log-error")
         message.update(response + ".")
         if source.enabled:
             self.app.queue_sources([source.id])
@@ -283,20 +337,25 @@ class Sources(ModalScreen[None]):
     def action_run_all(self) -> None:
         self.app.queue_sources([source.id for source in self.app.sources.values() if source.enabled])
 
+    @on(Button.Pressed, "#source-pause")
     def action_pause(self) -> None:
         self.app.pause_crawl()
 
+    @on(Button.Pressed, "#source-stop")
     def action_stop(self) -> None:
         self.app.stop_crawl()
 
+    @on(Button.Pressed, "#log-errors")
     def action_errors(self) -> None:
         self.errors_only = not self.errors_only
         self.update_sources()
 
+    @on(Button.Pressed, "#log-follow")
     def action_follow(self) -> None:
         self.follow_logs = not self.follow_logs
         self.update_sources()
 
+    @on(Button.Pressed, "#log-copy")
     def action_copy_logs(self) -> None:
         self.app.copy_to_clipboard(self.visible_logs())
         self.notify("Visible logs copied.")
