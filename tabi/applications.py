@@ -94,6 +94,8 @@ class AgendaEvent:
         if self.reminder is None or not self.is_upcoming(now):
             return False
         if isinstance(self.when, datetime):
+            if self.reminder == 0:
+                return now < self.when and self.when.astimezone(now.tzinfo).date() == now.date()
             return self.when - timedelta(days=self.reminder) <= now
         return self.when - timedelta(days=self.reminder) <= now.date()
 
@@ -457,7 +459,12 @@ class Applications(ModalScreen[None]):
                     docs = documents_for(listing, tracked)
                     if docs:
                         detail.append(f"{len(tracked.get('documents', []))}/{len(docs)} documents ready\n")
-                    detail.append("No reminder set" if event.reminder is None else f"Reminder: {event.reminder} day(s) before")
+                    if event.reminder is None:
+                        detail.append("No reminder set")
+                    elif event.reminder == 0:
+                        detail.append("Reminder: On the day")
+                    else:
+                        detail.append(f"Reminder: {event.reminder} day(s) before")
             else:
                 detail.append(f"{listing.organization} · {listing.location}\n")
                 for event in tracked_events(listing, tracked):

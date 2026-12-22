@@ -1,6 +1,6 @@
 from collections import deque
 from dataclasses import asdict, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from json import dumps
 from pathlib import Path
 from threading import Event
@@ -53,6 +53,18 @@ class LiveCrawlFinished(Message):
         self.error = error
 
 
+def observation_time(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(UTC).isoformat(timespec="microseconds")
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
 def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | None = None) -> Text:
     heading = f"{CATEGORIES[listing.category]}  ·  Saved" if saved else CATEGORIES[listing.category]
     if listing.availability:
@@ -61,6 +73,11 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     text.append(f"\n\n{listing.title}\n", style="bold #efe7da")
     text.append(f"{listing.organization}\n{listing.location}\n\n", style="#b0bdb4")
     text.append(f"Apply by  {deadline_text(listing)}\n", style="#b0bdb4")
+    if listing.last_seen:
+        seen = datetime.fromisoformat(listing.last_seen).astimezone()
+        text.append(f"Last seen  {seen:%d %b %Y}\n", style="#b0bdb4")
+    if listing.not_seen:
+        text.append("Not seen in the latest refresh\n", style="#e2c99e")
     text.append("Funding / pay\n", style="#e3b7ba")
     text.append(f"{listing.compensation}\n", style="bold #c4d8af")
     if listing.language_test_required is not None:
@@ -332,6 +349,8 @@ class Discover(App[None]):
         self.listing_path = state_path.with_name("listings.json")
         self.listing_error = False
         self.source_last_success: dict[str, str] = {}
+        self.visit_started = datetime.now(UTC).isoformat(timespec="microseconds")
+        self.previous_visit = self.visit_started
         self.listings = self.restore_live_listings() if live else {listing.id: listing for listing in LISTINGS}
         self.bookmarks: set[str] = set()
         self.tracked: dict[str, dict] = {}
@@ -344,6 +363,7 @@ class Discover(App[None]):
             self.migrate_rss_references()
             self.prune_listings()
         self.saved_only = False
+        self.new_only = False
         self.rows: list[Listing] = []
         self.compact: bool | None = None
         self.opportunity_width = 0
@@ -358,7 +378,7 @@ class Discover(App[None]):
         self.source_path = state_path.with_name("sources-live.json" if live else "sources.json")
         self.source_error = False
         self.source_health: dict[str, str] = {}
-        self.source_failures: set[str] = set()
+        self.source_errors: dict[str, str] = {}
         self.source_logs: deque[tuple[bool, str]] = deque(maxlen=40)
         self.source_undo: tuple[str, Source | None] | None = None
         self.crawlers = {key: SourceCrawler(key) for key in LIVE_FEEDS} if live else {}
@@ -393,7 +413,8 @@ class Discover(App[None]):
                     if listing.id.startswith(legacy_prefix):
                         entry = listing.id[len(legacy_prefix):]
                         listing = replace(listing, id=rss_id_prefix(listing.source_id) + entry)
-                cache[listing.id] = listing
+                cache[listing.id] = replace(listing, first_seen=observation_time(listing.first_seen),
+                                            last_seen=observation_time(listing.last_seen), not_seen=listing.not_seen is True)
             successes = cache_state.get("source_last_success", {})
             if isinstance(successes, dict):
                 for key, value in successes.items():
@@ -471,6 +492,8 @@ class Discover(App[None]):
             return
 
         self.remember_targets = remember
+        if self.live:
+            self.previous_visit = observation_time(state.get("last_live_visit")) or self.visit_started
         try:
             self.agenda_timezone = ZoneInfo(state.get("agenda_timezone", "UTC")).key
         except (ZoneInfoNotFoundError, TypeError, ValueError):
@@ -497,6 +520,7 @@ class Discover(App[None]):
             }
             if self.live:
                 state["live_targets"] = targets
+                state["last_live_visit"] = self.visit_started
             else:
                 state.update(targets)
             state.update(bookmarks=sorted(self.bookmarks), tracked=self.tracked, agenda_timezone=self.agenda_timezone)
@@ -525,6 +549,7 @@ class Discover(App[None]):
                 with Horizontal(id="result-views"):
                     yield Button("All", id="all-view", classes="active-view")
                     yield Button("Saved", id="saved-view")
+                    yield Button("New", id="new-view", tooltip="New since last visit")
                     yield Button("Refresh listings", id="refresh-listings", variant="success")
                 yield Static(id="refresh-scope", markup=False)
                 yield Input(placeholder="Search title, organization, keyword…", id="search")
@@ -565,6 +590,8 @@ class Discover(App[None]):
         self.query_one(DataTable).focus()
         if self.state_error:
             self.notify("Could not read Discover preferences. Changes are session-only.", severity="error")
+        elif self.live:
+            self.persist()
         if self.listing_error:
             self.notify("Could not read the listing cache. It will be kept for recovery.", severity="error")
         now = datetime.now(ZoneInfo(self.agenda_timezone))
@@ -643,6 +670,7 @@ class Discover(App[None]):
              and (not hide_expired or (listing.availability != "Closed" and (not listing.deadline or listing.deadline >= today)))
              and (not no_test or listing.language_test_required is False)
              and (not self.saved_only or listing.id in self.bookmarks)
+             and (not self.new_only or self.is_new(listing))
              and query in f"{listing.title} {listing.organization} {listing.description}".casefold()),
             key=lambda listing: (listing.deadline is None, listing.deadline or ""),
         )
@@ -657,7 +685,8 @@ class Discover(App[None]):
         for index, listing in enumerate(self.rows):
             marker = "✓ " if listing.id in self.compare_ids else ""
             title = Text(marker + listing.title, overflow="ellipsis", no_wrap=True)
-            title.append(f"\n{listing.organization}", style="#b0bdb4")
+            status = "Not seen · " if listing.not_seen else "New · " if self.is_new(listing) else ""
+            title.append(f"\n{status}{listing.organization}", style="#b0bdb4")
             code = listing.category + ("*" if listing.id in self.bookmarks else "")
             cells = [code, title]
             if not self.compact:
@@ -666,11 +695,14 @@ class Discover(App[None]):
             if selected and listing.id == selected.id:
                 selected_row = index
         self.update_empty_results(query)
-        self.query_one("#all-view", Button).set_class(not self.saved_only, "active-view")
+        self.query_one("#all-view", Button).set_class(not self.saved_only and not self.new_only, "active-view")
         saved_button = self.query_one("#saved-view", Button)
         saved_button.set_class(self.saved_only, "active-view")
         saved_button.label = f"Saved {len(self.bookmarks & self.listings.keys())}"
+        self.query_one("#new-view", Button).set_class(self.new_only, "active-view")
         suffix = " · Enter for details" if self.rows else ""
+        if self.new_only:
+            suffix = " · Since last visit" + suffix
         if hide_expired or no_test:
             suffix = " · " + " · ".join(label for enabled, label in (
                 (hide_expired, "Expired hidden"), (no_test, "No language test")) if enabled)
@@ -695,6 +727,8 @@ class Discover(App[None]):
             message = "No enabled sources match your targets."
         elif self.crawl_queue:
             message = "Checking sources for listings…"
+        elif self.new_only:
+            message = "No new listings since your last visit."
         elif any(self.matches_targets(listing) for listing in self.listings.values()):
             message = "No listings match your filters."
         else:
@@ -702,6 +736,9 @@ class Discover(App[None]):
         screen.query_one("#empty-message", Static).update(message)
         screen.query_one("#clear-search", Button).display = bool(query)
         screen.query_one("#empty-sources", Button).display = missing_sources and not query and not self.saved_only
+
+    def is_new(self, listing: Listing) -> bool:
+        return listing.first_seen is not None and listing.first_seen > self.previous_visit
 
     @on(DataTable.RowHighlighted, "#listings")
     def show_details(self) -> None:
@@ -806,13 +843,15 @@ class Discover(App[None]):
             self.refresh_results()
             self.start_target_refresh(restart=True)
 
-    @on(Button.Pressed, "#all-view, #saved-view")
+    @on(Button.Pressed, "#all-view, #saved-view, #new-view")
     def select_view(self, event: Button.Pressed) -> None:
         self.saved_only = event.button.id == "saved-view"
+        self.new_only = event.button.id == "new-view"
         self.refresh_results()
 
     def action_saved(self) -> None:
         self.saved_only = not self.saved_only
+        self.new_only = False
         self.refresh_results()
 
     @on(Button.Pressed, "#save-listing")
@@ -1055,8 +1094,9 @@ class Discover(App[None]):
                         self.crawlers[key] = RSSCrawler(source)
                     else:
                         self.source_health[key] = "Unsupported"
-                        self.source_failures.add(key)
-                        self.log_source(f"{source.name} · live adapter unavailable", error=True)
+                        message = f"{source.name} · Live adapter unavailable"
+                        self.source_errors[key] = message
+                        self.log_source(message, error=True)
             queued = [key for key in queued if key in self.crawlers]
         if not queued:
             self.notify("No additional enabled sources to check.")
@@ -1092,10 +1132,10 @@ class Discover(App[None]):
     def finish_crawl_step(self, source_id: str, *, failed: bool, new: int, message: str) -> None:
         if failed:
             self.crawl_failed += 1
-            self.source_failures.add(source_id)
+            self.source_errors[source_id] = message
         else:
             self.crawl_new += new
-            self.source_failures.discard(source_id)
+            self.source_errors.pop(source_id, None)
         self.log_source(message, error=failed)
         if self.crawl_queue:
             self.update_crawl_status(f"Checking {self.sources[self.crawl_queue[0]].name}…")
@@ -1166,10 +1206,7 @@ class Discover(App[None]):
             self.source_health[source_id] = event.error.status
             message = f"{name} · {event.error} · cached listings kept"
         else:
-            new = sum(listing.id not in self.listings for listing in event.listings)
-            for listing in event.listings:
-                self.listings.pop(listing.id, None)
-                self.listings[listing.id] = listing
+            new = self.merge_listings(source_id, event.listings)
             self.prune_listings()
             self.compare_ids = [key for key in self.compare_ids if key in self.listings]
             self.source_health[source_id] = "Live OK"
@@ -1189,6 +1226,21 @@ class Discover(App[None]):
             self.screen.update_rows()
         self.schedule_crawl()
 
+    def merge_listings(self, source_id: str, batch: list[Listing]) -> int:
+        seen = {listing.id: listing for listing in batch}
+        stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+        if self.live:
+            for key, listing in self.listings.items():
+                if listing.source_id == source_id and key not in seen and not listing.not_seen:
+                    self.listings[key] = replace(listing, not_seen=True)
+        new = 0
+        for key, listing in seen.items():
+            previous = self.listings.pop(key, None)
+            new += previous is None
+            self.listings[key] = replace(listing, first_seen=previous.first_seen if previous else stamp,
+                                         last_seen=stamp, not_seen=False)
+        return new
+
     def finish_source(self) -> None:
         self.crawl_timer = None
         if not self.crawl_queue or self.crawl_paused:
@@ -1197,12 +1249,12 @@ class Discover(App[None]):
         source = self.sources[key]
         batch = FIXTURE_BATCHES.get(key, [])
         failed = key == "Rhein Institute:DE:SCH"
-        new = sum(listing.id not in self.listings for listing in batch)
+        new = 0
         if failed:
             self.source_health[key] = "Parsing error"
             message = f"{source.name} · demo parsing error · stored listings kept"
         else:
-            self.listings.update((listing.id, listing) for listing in batch)
+            new = self.merge_listings(key, batch)
             self.source_health[key] = "Demo OK" if batch else "No demo data"
             self.source_last_success[key] = datetime.now().isoformat(timespec="minutes")
             message = f"{source.name} · {new} new" if batch else f"{source.name} · no demo feed data"

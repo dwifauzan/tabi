@@ -58,6 +58,8 @@ Press `?` on any main screen to open its full shortcut list.
 
 Discover keeps cached results visible during a refresh. If a source fails, use **View Sources** to see the error and retry. **Run all enabled** in Sources (`4`) includes enabled sources outside your Discover targets. Press `o` in Discover or in a listing’s details to open the original page. Live and demo targets are remembered separately.
 
+Choose **New** in Discover to see listings first found since you last opened live mode. Listing details show the last date Tabi saw the listing. When a successful refresh omits a previously cached listing, Tabi marks it **Not seen in the latest refresh** and keeps it available. Check the original listing to confirm whether it is still open.
+
 | Category | Destination | Live source and scope |
 | --- | --- | --- |
 | Jobs | Germany | [Arbeitnow public API](https://www.arbeitnow.com/blog/job-board-api). One recent results page, filtered to recognizable German locations. The provider asks commercial users to contact it. |

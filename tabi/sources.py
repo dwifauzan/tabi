@@ -117,6 +117,7 @@ class Sources(ModalScreen[None]):
             yield Button("Run selected r", id="run-selected", compact=True)
             yield Button("Retry failed", id="retry-failed", compact=True)
         yield Static(id="source-run-scope", markup=False)
+        yield Static(id="source-selection", markup=False)
         with Horizontal(id="source-workspace"):
             with Vertical(id="source-list", classes="pane"):
                 yield Input(placeholder="Search sources…", id="source-search")
@@ -162,13 +163,15 @@ class Sources(ModalScreen[None]):
 
     def on_resize(self, event: Resize) -> None:
         self.set_class(event.size.width < 100, "compact-sources")
+        self.set_class(event.size.height < 30, "short-sources")
         self.call_after_refresh(self.resize_table)
 
     def resize_table(self) -> None:
         table = self.query_one(DataTable)
-        # Reserve room for the other columns, cell padding, and scrollbar.
-        width = max(18, table.size.width - 65)
-        if width != self.portal_width:
+        compact = self.has_class("compact-sources")
+        # Keep Health and Last OK on screen in the compact table.
+        width = max(10 if compact else 18, table.size.width - (38 if compact else 65))
+        if width != self.portal_width or len(table.columns) != (4 if compact else 7):
             self.portal_width = width
             self.update_sources()
 
@@ -188,11 +191,14 @@ class Sources(ModalScreen[None]):
                         if query in f"{source.name} {source.url} {COUNTRIES[source.country]} {CATEGORIES[source.category]}".casefold()]
         table = self.query_one(DataTable)
         row = min(table.cursor_row, max(0, len(self.source_rows) - 1))
-        rebuild = not table.columns or table.ordered_columns[1].width != self.portal_width
+        compact = self.has_class("compact-sources")
+        rebuild = len(table.columns) != (4 if compact else 7) or table.ordered_columns[1].width != self.portal_width
         table.clear(columns=rebuild)
         if rebuild:
-            for label, width in (("On", 2), ("Source / portal", self.portal_width), ("Country", 7),
-                                 ("Category", 12), ("Last OK", 11), ("Items", 5), ("Health", 12)):
+            columns = (("On", 2), ("Source", self.portal_width), ("Health", 15), ("Last OK", 11)) if compact else (
+                ("On", 2), ("Source / portal", self.portal_width), ("Country", 7),
+                ("Category", 12), ("Last OK", 11), ("Items", 5), ("Health", 12))
+            for label, width in columns:
                 table.add_column(label, width=width)
         for index, source in enumerate(self.source_rows):
             if self.app.live:
@@ -215,12 +221,14 @@ class Sources(ModalScreen[None]):
             portal.append(f"\n{urlsplit(source.url).netloc}", style="#b0bdb4")
             last_success = self.app.source_last_success.get(source.id)
             last_checked = last_success[5:16].replace("T", " ") if last_success else "Never"
-            table.add_row("✓" if source.enabled else "–", portal, source.country, CATEGORIES[source.category],
-                          last_checked,
-                          str(count), Text(health, style=color, overflow="ellipsis"), height=2, key=source.id)
+            status = Text(health, style=color, overflow="ellipsis", no_wrap=True)
+            cells = (status, last_checked) if compact else (
+                source.country, CATEGORIES[source.category], last_checked, str(count), status)
+            table.add_row("✓" if source.enabled else "–", portal, *cells, height=2, key=source.id)
             if selected and selected.id == source.id:
                 row = index
         table.move_cursor(row=row)
+        self.update_selection()
         enabled = sum(source.enabled for source in self.app.sources.values())
         outside = sum(source.enabled and not self.app.matches_source_targets(source) for source in self.app.sources.values())
         self.query_one("#source-run-scope", Static).update(
@@ -252,6 +260,20 @@ class Sources(ModalScreen[None]):
         self.query_one("#source-stop", Button).disabled = not self.app.crawl_queue
         if self.follow_logs:
             self.query_one("#log-scroll", VerticalScroll).scroll_end(animate=False)
+
+    @on(DataTable.RowHighlighted, "#source-table")
+    def update_selection(self) -> None:
+        source = self.selected_source()
+        detail = self.query_one("#source-selection", Static)
+        run = self.query_one("#run-selected", Button)
+        run.disabled = (source is None or not source.enabled or source.id in self.app.crawl_queue)
+        error = self.app.source_errors.get(source.id) if source else None
+        run.label = "Retry selected r" if error else "Run selected r"
+        detail.display = source is not None
+        if source is not None:
+            summary = f"{source.name} · {COUNTRIES[source.country]} · {CATEGORIES[source.category]}"
+            detail.update(error or summary)
+            detail.set_class(error is not None, "source-selection-error")
 
     def visible_logs(self) -> str:
         return "\n".join(message for error, message in self.app.source_logs if error or not self.errors_only)
@@ -360,7 +382,7 @@ class Sources(ModalScreen[None]):
 
     def failed_sources(self) -> list[str]:
         return [key for key, source in self.app.sources.items()
-                if source.enabled and key in self.app.source_failures and key not in self.app.crawl_queue]
+                if source.enabled and key in self.app.source_errors and key not in self.app.crawl_queue]
 
     @on(Button.Pressed, "#retry-failed")
     def retry_failed(self) -> None:

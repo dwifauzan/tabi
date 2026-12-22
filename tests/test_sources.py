@@ -14,6 +14,19 @@ class SourcesTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(folder.cleanup)
         self.state_path = Path(folder.name) / "user.json"
 
+    async def test_compact_sources_shows_health_and_selected_failure(self):
+        app = Discover(self.state_path)
+        source_id = next(iter(app.sources))
+        app.source_health[source_id] = "Parsing error"
+        app.source_errors[source_id] = "Could not read listings"
+        async with app.run_test(size=(60, 24)) as pilot:
+            await pilot.press("4")
+            table = app.screen.query_one(DataTable)
+            self.assertLessEqual(table.virtual_size.width, table.scrollable_content_region.width)
+            frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            for label in ("Source", "Health", "Last OK", "Could not read listings", "Retry selected"):
+                self.assertIn(label, frame)
+
     async def test_add_validate_and_reload_rss_source(self):
         app = Discover(self.state_path)
         async with app.run_test(size=(60, 24)) as pilot:

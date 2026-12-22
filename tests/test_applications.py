@@ -134,6 +134,14 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CalendarTest(unittest.TestCase):
+    def test_same_day_interview_reminder_follows_agenda_timezone(self):
+        tokyo = ZoneInfo("Asia/Tokyo")
+        interview = datetime(2035, 5, 10, 9, tzinfo=tokyo)
+        event = AgendaEvent(existing_live_listing(), "Interview", interview.astimezone(UTC), 0)
+        self.assertFalse(event.reminder_due(datetime(2035, 5, 9, 23, 59, tzinfo=tokyo)))
+        self.assertTrue(event.reminder_due(datetime(2035, 5, 10, tzinfo=tokyo)))
+        self.assertFalse(event.reminder_due(interview))
+
     def test_day_only_and_ambiguous_local_time(self):
         with self.assertRaises(ValueError):
             local_interview("2027-11-07 01:30", ZoneInfo("America/New_York"))

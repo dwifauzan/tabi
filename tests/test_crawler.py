@@ -231,6 +231,35 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.listing_path.read_bytes(), original_cache)
                 self.assertEqual(list(Discover(path, live=True).listings.values()), listings)
 
+    async def test_new_filter_and_missing_listings_survive_relaunch(self):
+        first = parse_grants(FIRST)[0][0]
+        second = parse_grants(SECOND)[0][0]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "user.json"
+            app = Discover(path, live=True)
+            app.countries, app.categories = {"GB"}, {"GRT"}
+            responses = iter([[first], [second]])
+            app.crawlers[GRANTS_ID].crawl = lambda *_: next(responses)
+            async with app.run_test(size=(100, 30)) as pilot:
+                for _ in range(2):
+                    app.action_crawl()
+                    deadline = monotonic() + 2
+                    while app.crawl_queue and monotonic() < deadline:
+                        await pilot.pause(0.02)
+                    self.assertFalse(app.crawl_queue)
+                self.assertTrue(app.listings[first.id].not_seen)
+                self.assertIsNotNone(app.listings[first.id].last_seen)
+                self.assertFalse(app.listings[second.id].not_seen)
+                self.assertTrue(await pilot.click("#new-view"))
+                self.assertEqual({row.id for row in app.rows}, {first.id, second.id})
+
+            next_visit = Discover(path, live=True)
+            self.assertTrue(next_visit.listings[first.id].not_seen)
+            async with next_visit.run_test():
+                self.assertTrue(next_visit.is_new(next_visit.listings[second.id]))
+            later_visit = Discover(path, live=True)
+            self.assertFalse(later_visit.is_new(later_visit.listings[second.id]))
+
     async def test_upgrades_and_dispatches_multiple_sources(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "user.json"

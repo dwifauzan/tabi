@@ -148,6 +148,8 @@ Sources { background: $background; align: left top; }
 #source-actions { height: 1; margin: 0 1; }
 #source-actions Button { margin-right: 1; }
 #source-run-scope { height: 1; margin: 0 2 1 2; color: $muted; text-wrap: nowrap; text-overflow: ellipsis; }
+#source-selection { height: auto; max-height: 2; margin: 0 2; color: $muted; }
+#source-selection.source-selection-error { color: $rose; }
 #source-workspace { height: 2fr; min-height: 10; margin: 0 1; }
 #source-list { width: 7fr; }
 #source-form { display: none; width: 3fr; min-width: 32; padding: 0 1; background: $surface; }
@@ -172,6 +174,12 @@ Sources.compact-sources #source-toolbar { margin-top: 0; }
 Sources.compact-sources #source-list { margin-right: 0; }
 Sources.compact-sources.show-feed-form #source-list { display: none; }
 Sources.compact-sources #source-run-meter { display: none; }
+Sources.short-sources #source-nav { height: 1; border-bottom: none; }
+Sources.short-sources .navigation { margin: 0 1; }
+Sources.short-sources #source-toolbar { margin-top: 0; }
+Sources.short-sources #source-run-scope { margin-bottom: 0; }
+Sources.short-sources #source-workspace { height: 8; min-height: 0; }
+Sources.short-sources #source-activity { height: 5; margin-top: 0; }
 
 .tracking-page { background: $background; align: left top; }
 .tracking-header { height: 2; padding: 0 2; border-bottom: solid $border; }

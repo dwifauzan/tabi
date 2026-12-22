@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 COUNTRIES = {"JP": "Japan", "KR": "South Korea", "DE": "Germany", "Remote": "Remote",
@@ -27,6 +27,9 @@ class Listing:
     source_id: str | None = None
     availability: str | None = None
     language_test_required: bool | None = None
+    first_seen: str | None = field(default=None, compare=False)
+    last_seen: str | None = field(default=None, compare=False)
+    not_seen: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         for field in ("title", "organization", "location", "compensation", "description", "duration", "documents"):
