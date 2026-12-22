@@ -13,7 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, Select, Static
 
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import CRAWL_PROFILE_NAME, Navigation
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation
 from .rss import public_url
 
 if TYPE_CHECKING:
@@ -84,16 +84,17 @@ class RemoveSource(ModalScreen[bool]):
 class Sources(ModalScreen[None]):
     app: "Discover"
     BINDINGS = [
-        Binding("1", "dismiss", "Discover"), Binding("escape", "back", "Back", show=False),
+        Binding("1", "dismiss", "Discover", show=False), Binding("escape", "back", "Back", show=False),
         Binding("slash", "search", "Search"),
-        Binding("space", "toggle", "Toggle"), Binding("r", "run_selected", "Run selected"),
-        Binding("R", "run_all", "Run enabled", key_display="R"), Binding("a", "add", "Add RSS"),
-        Binding("d", "remove", "Remove"), Binding("ctrl+z", "undo", "Undo"),
+        Binding("space", "toggle", "Enable / disable", show=False), Binding("r", "run_selected", "Run selected"),
+        Binding("R", "run_all", "Run enabled", key_display="R", show=False), Binding("a", "add", "Add source"),
+        Binding("d", "remove", "Remove", show=False), Binding("ctrl+z", "undo", "Undo", show=False),
         Binding("p", "pause", "Pause / resume", show=False), Binding("s", "stop", "Stop after current", show=False),
         Binding("e", "errors", "Toggle errors", show=False),
         Binding("2", "section(2)", "Applications", show=False), Binding("3", "section(3)", "Agenda", show=False),
         Binding("f", "follow", "Follow logs", show=False), Binding("y", "copy_logs", "Copy logs", show=False),
-        Binding("o", "open_portal", "Open portal"),
+        Binding("o", "open_portal", "Open portal", show=False),
+        SHORTCUTS,
     ]
 
     def __init__(self) -> None:
@@ -153,7 +154,7 @@ class Sources(ModalScreen[None]):
                 yield ProgressBar(total=1, show_eta=False, id="source-run-meter")
                 yield Button("Pause p", id="source-pause", compact=True)
                 yield Button("Stop s", id="source-stop", compact=True)
-        yield Footer()
+        yield Footer(compact=True)
 
     def on_mount(self) -> None:
         self.resize_table()

@@ -20,10 +20,10 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
-from .applications import Applications, Choose, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
+from .applications import Applications, Choose, EditValue, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import CRAWL_PROFILE_NAME, Navigation
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, ShortcutHelp
 from .network import RequestBudget
 from .rss import RSSCrawler, public_address, public_url, rss_id_prefix, rss_listing_link
 from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
@@ -177,7 +177,8 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
 
 
 class Details(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "dismiss", "Back"), Binding("o", "open_original", "Open source")]
+    BINDINGS = [Binding("escape", "dismiss", "Back"), Binding("o", "open_original", "Open source"),
+                Binding("n", "add_note", "Add note")]
 
     def __init__(self, listing: Listing, saved: bool, tracked: dict[str, str] | None) -> None:
         super().__init__()
@@ -186,7 +187,8 @@ class Details(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="dialog", id="detail-dialog"):
-            yield Static(self.content)
+            yield Button("Add note", id="details-add-note", compact=True)
+            yield Static(self.content, id="details-content")
             if self.listing.url and openable(self.listing.source_id, self.listing.url):
                 yield Button("Open original listing", id="details-open-original")
             yield Button("Back to results", id="close-details")
@@ -198,6 +200,10 @@ class Details(ModalScreen[None]):
     @on(Button.Pressed, "#details-open-original")
     def action_open_original(self) -> None:
         self.app.open_listing_url(self.listing)
+
+    @on(Button.Pressed, "#details-add-note")
+    def action_add_note(self) -> None:
+        self.app.add_listing_note(self.listing)
 
 
 class Compare(ModalScreen[tuple[str, Listing] | None]):
@@ -293,24 +299,26 @@ class Discover(App[None]):
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("slash", "search", "Search"),
-        Binding("c", "targets", "Targets"),
-        Binding("b", "bookmark", "Bookmark"),
-        Binding("s", "saved", "All / Saved"),
-        Binding("space", "select_compare", "Select"),
-        Binding("v", "compare", "Compare"),
-        Binding("a", "track", "Track / note"),
+        Binding("c", "targets", "Edit targets", show=False),
+        Binding("b", "bookmark", "Bookmark", show=False),
+        Binding("s", "saved", "All / Saved", show=False),
+        Binding("space", "select_compare", "Select for comparison", show=False),
+        Binding("v", "compare", "Compare", show=False),
+        Binding("a", "track", "Track"),
+        Binding("n", "add_note", "Add note"),
         Binding("u", "undo_tracking", "Undo tracking", show=False),
-        Binding("r", "crawl", "Refresh listings"),
+        Binding("r", "crawl", "Refresh"),
         Binding("o", "open_original", "Open source", show=False),
-        Binding("4", "sources", "Sources"),
+        Binding("4", "sources", "Sources", show=False),
         Binding("2", "section(2)", "Applications", show=False),
         Binding("3", "section(3)", "Agenda", show=False),
         Binding("p", "pause_crawl", "Pause / resume", show=False),
         Binding("x", "toggle_filter('hide-expired')", "Hide expired", show=False),
         Binding("l", "toggle_filter('no-language-test')", "No language test", show=False),
-        Binding("d,n", "track", "Edit checklist or note", show=False),
+        Binding("d", "track", "Edit checklist or note", show=False),
         Binding("escape", "clear_search", "Clear search", show=False),
-        Binding("q", "quit", "Quit"),
+        Binding("q", "quit", "Quit", show=False),
+        SHORTCUTS,
     ]
 
     def __init__(self, state_path: Path = Path(".tabi/user.json"), *, live: bool = False) -> None:
@@ -531,6 +539,7 @@ class Discover(App[None]):
                 with Horizontal(id="listing-actions"):
                     yield Button("Track", id="track-listing", compact=True)
                     yield Button("Save", id="save-listing", compact=True)
+                    yield Button("Add note", id="note-listing", compact=True)
                 with VerticalScroll(id="detail-content"):
                     yield Static(id="listing-details")
                 yield Button("Open original listing", id="open-original", compact=True)
@@ -540,7 +549,14 @@ class Discover(App[None]):
                 yield ProgressBar(total=1, show_eta=False, id="crawl-meter")
                 yield Static("Refresh listings to check matching sources.", id="crawl-progress", markup=False)
                 yield Button("View Sources 4", id="crawl-sources", compact=True, classes="crawl-help")
-        yield Footer()
+        yield Footer(compact=True)
+
+    def action_show_shortcuts(self) -> None:
+        shortcuts: dict[str, list[str]] = {}
+        for namespace, binding, enabled, _ in self.screen.active_bindings.values():
+            if enabled and namespace in (self, self.screen) and not binding.system and binding != SHORTCUTS:
+                shortcuts.setdefault(binding.description, []).append(self.get_key_display(binding))
+        self.push_screen(ShortcutHelp([(" / ".join(keys), label) for label, keys in shortcuts.items()]))
 
     def on_mount(self) -> None:
         self.update_layout(self.size.width)
@@ -697,6 +713,7 @@ class Discover(App[None]):
                    if listing else "No listing selected.")
         details.update(content)
         self.query_one("#track-listing", Button).disabled = listing is None
+        self.query_one("#note-listing", Button).disabled = listing is None
         saved = self.query_one("#save-listing", Button)
         saved.disabled = listing is None
         saved.label = "Saved" if listing and listing.id in self.bookmarks else "Save"
@@ -849,6 +866,33 @@ class Discover(App[None]):
                 self.update_tracking(listing.id, tracked, "Application updated" if listing.id in self.tracked else None)
 
         self.push_screen(Track(listing, self.tracked.get(listing.id)), save_tracking)
+
+    @on(Button.Pressed, "#note-listing")
+    def action_add_note(self) -> None:
+        if listing := self.selected_listing():
+            self.add_listing_note(listing)
+
+    def add_listing_note(self, listing: Listing) -> None:
+        context = listing.title
+        if listing.id not in self.tracked:
+            context += "\nSaving this note will add the listing to Preparing Docs in Applications."
+
+        def save(note: str | None) -> None:
+            if note is None:
+                return
+            tracked = self.tracked.get(listing.id)
+            notes = notes_for(tracked) if tracked else []
+            notes.append(note)
+            changes = {"note": notes[0], "extra_notes": notes[1:]}
+            if tracked is None:
+                changes["stage"] = STAGES[1]
+            self.update_tracking(listing.id, changes, "Personal note added")
+            if isinstance(self.screen, Details) and self.screen.listing.id == listing.id:
+                self.screen.query_one("#details-content", Static).update(
+                    listing_details(listing, True, self.tracked[listing.id])
+                )
+
+        self.push_screen(EditValue("Add a personal note", context, multiline=True), save)
 
     def update_tracking(self, key: str, changes: dict, activity: str | None = None) -> None:
         previous = self.tracked.get(key)

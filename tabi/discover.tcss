@@ -93,7 +93,9 @@ DataTable > .datatable--cursor { background: $selected; color: $sage; text-style
 #crawl-progress { width: 1fr; color: $muted; text-overflow: ellipsis; text-wrap: nowrap; }
 #crawl-sources { color: $sage; }
 #crawl-meter { width: 24; margin-right: 1; }
-Footer { background: $background; color: $muted; }
+Footer { background: $surface; color: $muted; padding: 0 1; }
+FooterKey > .footer-key--key { color: $sage; background: $surface; }
+FooterKey > .footer-key--description { color: $muted; background: $surface; }
 
 Screen.compact #filters, Screen.compact #details, Screen.compact #masthead-title { display: none; }
 Screen.compact .navigation { margin-top: 0; }
@@ -113,6 +115,8 @@ ModalScreen { align: center middle; background: #101617 78%; }
     padding: 1 2;
 }
 .dialog-title { color: $sage; text-style: bold; margin-bottom: 1; }
+#shortcut-dialog { width: 52; }
+#close-shortcuts { margin-top: 1; }
 #target-options { height: 12; }
 #target-options Vertical { width: 1fr; padding-right: 1; }
 #country-search { margin: 0; }

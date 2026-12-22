@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from textual.widgets import Checkbox, DataTable, Input, SelectionList, TextArea
 
 from tabi.discover import Compare, Details, Discover, TargetPicker, Track
+from tabi.navigation import ShortcutHelp
 
 
 class DiscoverTest(unittest.IsolatedAsyncioTestCase):
@@ -32,6 +33,21 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("b")
             self.assertEqual(app.query_one(DataTable).row_count, 0)
             self.assertTrue(app.query_one("#empty").display)
+
+    async def test_compact_footer_links_to_contextual_shortcuts(self):
+        app = Discover(self.state_path)
+        async with app.run_test(size=(60, 24)) as pilot:
+            for tab, primary, extra in (("1", "Refresh", "Compare"), ("2", "Move stage", "Edit note"),
+                                        ("3", "Export .ics", "Timezone"), ("4", "Run selected", "Run enabled")):
+                await pilot.press(tab)
+                footer = app.screen._compositor.render_strips()[-1].text
+                self.assertIn(primary, footer)
+                self.assertIn("? Shortcuts", footer)
+                self.assertNotIn(extra, footer)
+                await pilot.press("question_mark")
+                self.assertIsInstance(app.screen, ShortcutHelp)
+                self.assertIn(extra, [label for _, label in app.screen.shortcuts])
+                await pilot.press("escape")
 
     async def test_sidebar_labels_and_deadline_column_fit_after_resize(self):
         app = Discover(self.state_path)
@@ -107,6 +123,26 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("u")
             self.assertEqual(Discover(self.state_path).tracked, {})
             self.assertEqual(app.bookmarks, {"koyo-job"})
+
+    async def test_add_note_tracks_listing_and_preserves_earlier_notes(self):
+        app = Discover(self.state_path)
+        async with app.run_test(size=(132, 44)) as pilot:
+            await pilot.click("#note-listing")
+            app.screen.query_one(TextArea).text = "Check eligibility"
+            await pilot.press("ctrl+s")
+            app.query_one(DataTable).focus()
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, Details)
+            await pilot.press("n")
+            app.screen.query_one(TextArea).text = "Ask for a reference"
+            await pilot.press("ctrl+s")
+            self.assertIn("Ask for a reference", str(app.screen.query_one("#details-content").content))
+            await pilot.press("escape", "2")
+            self.assertEqual(app.screen.query_one("#tracking-notes").option_count, 2)
+        record = Discover(self.state_path).tracked["hikari"]
+        self.assertEqual(record["stage"], "Preparing Docs")
+        self.assertEqual(record["note"], "Check eligibility")
+        self.assertEqual(record["extra_notes"], ["Ask for a reference"])
 
     async def test_preserves_unreadable_state(self):
         self.state_path.write_text("{incomplete", encoding="utf-8")

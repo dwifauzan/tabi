@@ -16,7 +16,7 @@ from textual.widgets import Button, Footer, Input, Label, OptionList, SelectionL
 from textual.widgets.option_list import Option
 
 from .fixtures import Listing
-from .navigation import CRAWL_PROFILE_NAME, Navigation
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation
 
 
 STAGES = ("Saved", "Preparing Docs", "Submitted", "Interview / Result")
@@ -242,16 +242,17 @@ class Applications(ModalScreen[None]):
         Binding("1,escape", "dismiss", "Discover", show=False), Binding("2", "section(2)", "Applications", show=False),
         Binding("3", "section(3)", "Agenda", show=False), Binding("g", "agenda", "Deadline agenda", show=False),
         Binding("4", "section(4)", "Sources", show=False),
-        Binding("slash", "search", "Search"), Binding("f", "filter", "Filter"),
-        Binding("m", "move", "Move stage"), Binding("a", "application", "Application"),
-        Binding("n", "note", "Add note"), Binding("e", "edit_or_export('note')", "Edit note"),
+        Binding("slash", "search", "Search"), Binding("f", "filter", "Filter", show=False),
+        Binding("m", "move", "Move stage"), Binding("a", "application", "Application", show=False),
+        Binding("n", "note", "Add note"), Binding("e", "edit_or_export('note')", "Edit note", show=False),
         Binding("e", "edit_or_export('calendar')", "Export .ics"),
         Binding("delete", "remove_note", "Remove note", show=False), Binding("ctrl+z", "undo", "Undo", show=False),
-        Binding("o", "original", "Original listing"), Binding("x", "archive", "Archive", show=False),
+        Binding("o", "original", "Original listing", show=False), Binding("x", "archive", "Archive", show=False),
         Binding("v", "archived", "Archived", show=False), Binding("i", "interview", "Interview", show=False),
-        Binding("u", "reminder", "Reminder"), Binding("z", "timezone", "Timezone"),
+        Binding("u", "reminder", "Reminder"), Binding("z", "timezone", "Timezone", show=False),
         Binding("h", "lane(-1)", "Left lane", show=False), Binding("l", "lane(1)", "Right lane", show=False),
         Binding("j", "item(1)", "Next", show=False), Binding("k", "item(-1)", "Previous", show=False),
+        SHORTCUTS,
     ]
 
     def __init__(self, agenda: bool = False, selection: str | None = None) -> None:
@@ -332,7 +333,7 @@ class Applications(ModalScreen[None]):
                     yield Button("Open application", id="tracking-application", compact=True)
                     yield Button("Original listing", id="tracking-original", compact=True)
         yield Static(id="tracking-summary", markup=False)
-        yield Footer()
+        yield Footer(compact=True)
 
     def on_mount(self) -> None:
         self.update_rows()

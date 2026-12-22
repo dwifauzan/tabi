@@ -41,6 +41,8 @@ Captured from the running TUI in offline demo mode, with example tracking data.
 
 ## Discover shortcuts
 
+Press `?` on any main screen to open its full shortcut list.
+
 | Keys | Action |
 | --- | --- |
 | Arrows, `Enter`, `/` | Browse results, open details, and search |
@@ -48,6 +50,7 @@ Captured from the running TUI in offline demo mode, with example tracking data.
 | `b`, `s` | Bookmark a listing or switch between All and Saved |
 | `Space`, `v` | Select two listings and compare them |
 | `a`, `Ctrl+S`, `u` | Edit a listing's stage and note, save the tracking form, or undo the last tracking change |
+| `n` | Add a note to the selected listing. Saving a note for a new listing tracks it in Preparing Docs. |
 | `1`–`4` | Switch between Discover, Applications, Agenda, and Sources |
 | `x`, `l`, `p` | Toggle expired listings, show listings with a confirmed no-language-test requirement, or pause/resume the crawl |
 
