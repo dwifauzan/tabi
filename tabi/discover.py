@@ -580,7 +580,7 @@ class Discover(App[None]):
         shortcuts: dict[str, list[str]] = {}
         for namespace, binding, enabled, _ in self.screen.active_bindings.values():
             if enabled and namespace in (self, self.screen) and not binding.system and binding != SHORTCUTS:
-                shortcuts.setdefault(binding.description, []).append(self.get_key_display(binding))
+                shortcuts.setdefault(binding.tooltip or binding.description, []).append(self.get_key_display(binding))
         self.push_screen(ShortcutHelp([(" / ".join(keys), label) for label, keys in shortcuts.items()]))
 
     def on_mount(self) -> None:

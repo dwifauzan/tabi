@@ -36,13 +36,13 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_compact_footer_links_to_contextual_shortcuts(self):
         app = Discover(self.state_path)
-        async with app.run_test(size=(60, 24)) as pilot:
-            for tab, primary, extra in (("1", "Refresh", "Compare"), ("2", "Move stage", "Edit note"),
+        async with app.run_test(size=(48, 20)) as pilot:
+            for tab, primary, extra in (("1", "Refresh", "Compare"), ("2", "m Move", "Edit note"),
                                         ("3", "Export .ics", "Timezone"), ("4", "Run selected", "Run enabled")):
                 await pilot.press(tab)
                 footer = app.screen._compositor.render_strips()[-1].text
                 self.assertIn(primary, footer)
-                self.assertIn("? Shortcuts", footer)
+                self.assertIn("? Keys", footer)
                 self.assertNotIn(extra, footer)
                 await pilot.press("question_mark")
                 self.assertIsInstance(app.screen, ShortcutHelp)

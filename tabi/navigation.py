@@ -8,7 +8,7 @@ from textual.widgets import Button, Label, Static
 
 
 CRAWL_PROFILE_NAME = "global-east"
-SHORTCUTS = Binding("question_mark", "app.show_shortcuts", "Shortcuts", key_display="?")
+SHORTCUTS = Binding("question_mark", "app.show_shortcuts", "Keys", key_display="?")
 
 
 class ShortcutHelp(ModalScreen[None]):
