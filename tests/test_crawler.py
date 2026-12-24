@@ -42,6 +42,12 @@ METI_PAGE = b'''
 class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.visited.append(self.path)
+        if self.path == self.server.disconnect_path:
+            self.server.disconnects -= 1
+            if self.server.disconnects == 0:
+                self.server.disconnect_path = None
+            self.close_connection = True
+            return
         if self.path == self.server.delayed_path:
             self.server.release_headers.wait(3)
         status, headers, body = self.server.routes[self.path]
@@ -64,6 +70,8 @@ class CrawlerTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
         self.server.visited = []
         self.server.delayed_path = None
+        self.server.disconnect_path = None
+        self.server.disconnects = 0
         self.server.release_headers = Event()
         self.server.routes = {
             "/robots.txt": (404, {}, b""),
@@ -109,6 +117,20 @@ class CrawlerTest(unittest.TestCase):
         with self.assertRaisesRegex(CrawlError, "Retry-After"):
             self.crawl()
         self.assertEqual(self.server.visited, ["/robots.txt", "/grants"])
+
+    def test_grants_retries_a_dropped_page_once(self):
+        page = "/grants?page=2"
+        self.server.disconnect_path = page
+        self.server.disconnects = 1
+        self.assertEqual(len(self.crawl()), 2)
+        self.assertEqual(self.server.visited, ["/robots.txt", "/grants", page, page])
+
+        self.server.visited.clear()
+        self.server.disconnect_path = page
+        self.server.disconnects = 2
+        with self.assertRaisesRegex(CrawlError, "Could not fetch"):
+            self.crawl()
+        self.assertEqual(self.server.visited, ["/robots.txt", "/grants", page, page])
 
     def test_deadline_includes_response_headers(self):
         self.server.delayed_path = "/robots.txt"

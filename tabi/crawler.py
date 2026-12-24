@@ -6,7 +6,7 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from threading import Event
 from time import monotonic, time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
@@ -336,13 +336,15 @@ class SourceCrawler:
         budget = RequestBudget(cancel, monotonic() + REQUEST_SECONDS)
         http = TimedHTTP(budget)
         opener = build_opener(NoRedirect(), http, TimedHTTPS(http))
-        for hop in range(6):
+        redirects = 0
+        retried = False
+        while redirects < 6:
             parsed = urlsplit(url)
             if (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc) or parsed.path not in paths:
                 raise CrawlError("Blocked URL", "Link or redirect outside the approved crawl scope")
             if robots is not None and not robots.can_fetch(USER_AGENT, url):
                 raise CrawlError("Robots denied", "robots.txt disallows this page")
-            if hop:
+            if redirects or retried:
                 wait(max(0.0, self.next_request - monotonic()))
             if time() < self.retry_at:
                 raise CrawlError("Rate limited", "Waiting for the server's Retry-After interval")
@@ -364,6 +366,7 @@ class SourceCrawler:
                 with error:
                     if error.code in (301, 302, 303, 307, 308) and error.headers.get("Location"):
                         url = urljoin(url, error.headers["Location"])
+                        redirects += 1
                         continue
                     if robots is None and error.code in (404, 410):
                         return b""
@@ -384,6 +387,11 @@ class SourceCrawler:
                     raise CrawlCancelled from error
                 if monotonic() >= budget.expires:
                     raise CrawlError("Response limit", "Request exceeded its time limit") from error
+                cause = error.reason if isinstance(error, URLError) else error
+                if self.source_id == GRANTS_ID and not retried and isinstance(cause, ConnectionResetError):
+                    # Grants pagination can reset the connection between otherwise valid pages.
+                    retried = True
+                    continue
                 status = "Robots unavailable" if robots is None else "Network error"
                 raise CrawlError(status, f"Could not fetch {parsed.path}") from error
         raise CrawlError("Redirect limit", "Too many redirects")
