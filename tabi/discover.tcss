@@ -127,6 +127,10 @@ SelectionList > .option-list--option-highlighted { background: $selected; color:
 #target-summary { height: auto; color: $amber; }
 .dialog-actions { height: 3; align-horizontal: right; margin-top: 1; }
 .dialog-actions Button { margin-left: 1; }
+#opportunity-target { height: auto; }
+#opportunity-target Select { width: 1fr; }
+#opportunity-note { height: 4; }
+#opportunity-error { color: $amber; height: auto; }
 #detail-dialog Button { margin-top: 1; }
 #compare-dialog { width: 100; }
 #compare-columns { height: auto; }

@@ -20,7 +20,10 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
-from .applications import Applications, Choose, EditValue, STAGES, documents_for, notes_for, reminders_due, stage_name, valid_tracking
+from .applications import (
+    MANUAL_SOURCE, STAGES, Applications, Choose, EditValue, documents_for, manual_listing, notes_for,
+    reminders_due, stage_name, valid_tracking,
+)
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
 from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, ShortcutHelp
@@ -90,6 +93,8 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
             text.append(f"{'[x]' if document in completed else '[ ]'} {document}\n")
     if listing.url and listing.source_id in LIVE_FEEDS:
         text.append(f"\n\nSource: {LIVE_FEEDS[listing.source_id].name} · o opens listing", style="#b0bdb4")
+    elif listing.source_id == MANUAL_SOURCE:
+        text.append(f"\n\nOriginal listing · {urlsplit(listing.url).hostname}", style="#b0bdb4")
     elif listing.url:
         host = urlsplit(listing.url).hostname
         text.append(f"\n\nSource: RSS / Atom · opens {host}", style="#b0bdb4")
@@ -206,7 +211,8 @@ class Details(ModalScreen[None]):
         with VerticalScroll(classes="dialog", id="detail-dialog"):
             yield Button("Add note", id="details-add-note", compact=True)
             yield Static(self.content, id="details-content")
-            if self.listing.url and openable(self.listing.source_id, self.listing.url):
+            if self.listing.url and (self.listing.source_id == MANUAL_SOURCE
+                                     or openable(self.listing.source_id, self.listing.url)):
                 yield Button("Open original listing", id="details-open-original")
             yield Button("Back to results", id="close-details")
 
@@ -485,7 +491,7 @@ class Discover(App[None]):
             if (not isinstance(remember, bool) or not isinstance(tracked, dict)
                     or not all(isinstance(items, list) and all(isinstance(item, str) for item in items)
                                for items in (countries, categories, bookmarks))
-                    or not all(valid_tracking(item) for item in tracked.values())):
+                    or not all(valid_tracking(key, item) for key, item in tracked.items())):
                 raise ValueError("Invalid Discover preferences")
         except (OSError, ValueError):
             self.state_error = True
@@ -595,8 +601,7 @@ class Discover(App[None]):
         if self.listing_error:
             self.notify("Could not read the listing cache. It will be kept for recovery.", severity="error")
         now = datetime.now(ZoneInfo(self.agenda_timezone))
-        if due := reminders_due(((listing, self.tracked[key]) for key, listing in self.listings.items()
-                                 if key in self.tracked), now):
+        if due := reminders_due(self.application_rows(), now):
             self.notify(f"{due} application reminder(s) due · press 3 for Agenda")
 
     def on_unmount(self) -> None:
@@ -774,6 +779,8 @@ class Discover(App[None]):
             open_browser(listing.url)
         elif listing.url and rss_listing_link(listing.source_id, listing.url):
             self.open_feed_link(listing.url, listing.source_id)
+        elif listing.url and listing.source_id == MANUAL_SOURCE:
+            self.open_feed_link(listing.url, listing.url)
         else:
             self.notify("No original listing link is available.")
 
@@ -932,6 +939,15 @@ class Discover(App[None]):
                 )
 
         self.push_screen(EditValue("Add a personal note", context, multiline=True), save)
+
+    def application_listing(self, key: str) -> Listing | None:
+        fields = self.tracked.get(key, {}).get("manual_listing")
+        return manual_listing(key, fields) if fields is not None else self.listings.get(key)
+
+    def application_rows(self):
+        for key, tracked in self.tracked.items():
+            if listing := self.application_listing(key):
+                yield listing, tracked
 
     def update_tracking(self, key: str, changes: dict, activity: str | None = None) -> None:
         previous = self.tracked.get(key)

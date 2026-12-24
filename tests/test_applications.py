@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
-from textual.widgets import Input, OptionList, SelectionList, TextArea
+from textual.widgets import Input, OptionList, Select, SelectionList, Static, TextArea
 
 from tabi.applications import AgendaEvent, calendar_text, local_interview
 from tabi.crawler import parse_grants
@@ -30,6 +30,51 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.key = self.listing.id
         save_state(self.path.with_name("listings.json"), {"listings": [asdict(self.listing)]})
         save_state(self.path, {"tracked": {self.key: {"stage": "Saved", "note": "Existing note"}}})
+
+    async def test_add_manual_opportunity_and_reopen_it_from_agenda(self):
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(48, 20)) as pilot:
+            await pilot.press("2", "a")
+            app.screen.query_one("#opportunity-title", Input).value = "Research fellowship"
+            url = app.screen.query_one("#opportunity-url", Input)
+            url.value = "file:///tmp/listing"
+            await pilot.press("ctrl+s")
+            self.assertIn("valid HTTP", str(app.screen.query_one("#opportunity-error", Static).render()))
+            self.assertEqual(len(app.tracked), 1)
+            url.value = "https://example.org/opportunities/fellowship"
+            app.screen.query_one("#opportunity-category", Select).value = "SCH"
+            app.screen.query_one("#opportunity-country", Select).value = "JP"
+            deadline = app.screen.query_one("#opportunity-deadline", Input)
+            deadline.value = "2035-06-31"
+            await pilot.press("ctrl+s")
+            self.assertIn("YYYY-MM-DD", str(app.screen.query_one("#opportunity-error", Static).render()))
+            deadline.value = "2035-06-30"
+            app.screen.query_one("#opportunity-note", TextArea).text = "Ask for a reference"
+            await pilot.press("ctrl+s")
+            self.assertEqual(app.screen.query_one("#lane-0", OptionList).option_count, 2)
+            key = app.screen.selection
+            self.assertEqual(app.screen.selected().title, "Research fellowship")
+            self.assertNotIn(key, app.listings)
+            self.assertEqual(app.tracked[key]["note"], "Ask for a reference")
+            await pilot.press("d")
+            self.assertTrue(app.screen.query_one("#details-open-original"))
+            await pilot.press("escape")
+
+        reopened = Discover(self.path, live=True)
+        async with reopened.run_test(size=(100, 32)) as pilot:
+            await pilot.press("3")
+            manual = next(event for event in reopened.screen.events.values() if event.listing.id == key)
+            self.assertEqual(manual.local_date(reopened.screen.zone), date(2035, 6, 30))
+            await pilot.press("e")
+            calendar = next(self.path.parent.glob("agenda-*.ics")).read_text()
+            self.assertIn("DTSTART;VALUE=DATE:20350630", calendar)
+            self.assertIn("URL:https://example.org/opportunities/fellowship", calendar)
+            await pilot.press("down", "a")
+            self.assertEqual(reopened.screen.selected().id, key)
+            self.assertEqual(reopened.screen.query_one("#tracking-notes", OptionList).option_count, 1)
+            self.assertTrue(await pilot.click("#tracking-add-opportunity"))
+            await pilot.press("escape")
+            self.assertEqual(len(reopened.tracked), 2)
 
     async def test_tab_focus_selects_the_focused_lane_before_editing(self):
         other = replace(self.listing, id="govuk-find-a-grant:/grants/other", title="Another listing",

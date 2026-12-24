@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rich.console import Group
@@ -12,24 +13,58 @@ from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.events import DescendantFocus
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Input, Label, OptionList, SelectionList, Static, TextArea
+from textual.widgets import Button, Footer, Input, Label, OptionList, Select, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from .fixtures import Listing
+from .fixtures import CATEGORIES, COUNTRIES, Listing
 from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation
+from .rss import public_url
 
 
 STAGES = ("Saved", "Preparing Docs", "Submitted", "Interview / Result")
+MANUAL_SOURCE = "manual"
 
 
 def stage_name(stage: str) -> str:
     return "Applied" if stage == "Submitted" else stage
 
 
-def valid_tracking(item: object) -> bool:
+def manual_listing(key: str, fields: object) -> Listing:
+    if not isinstance(fields, dict) or not key.startswith("manual:"):
+        raise ValueError("Invalid manually added opportunity.")
+    title, url = fields.get("title"), fields.get("url")
+    category, country = fields.get("category"), fields.get("country")
+    deadline = fields.get("deadline")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Enter a title.")
+    if not public_url(url):
+        raise ValueError("Enter a valid HTTP or HTTPS listing URL.")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise ValueError("Choose a category.")
+    if not isinstance(country, str) or country not in COUNTRIES:
+        raise ValueError("Choose a country.")
+    if deadline is not None:
+        try:
+            if date.fromisoformat(deadline).isoformat() != deadline:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise ValueError("Enter a deadline in YYYY-MM-DD format.") from None
+    listing = Listing(key, category, country, title, "Manually added", COUNTRIES[country], deadline,
+                      "Check source", "", url=url, source_id=MANUAL_SOURCE)
+    if not listing.title.strip():
+        raise ValueError("Enter a title.")
+    return listing
+
+
+def valid_tracking(key: str, item: object) -> bool:
     if (not isinstance(item, dict) or item.get("stage") not in STAGES
             or not isinstance(item.get("note"), str) or not isinstance(item.get("archived", False), bool)):
         return False
+    if "manual_listing" in item:
+        try:
+            manual_listing(key, item["manual_listing"])
+        except ValueError:
+            return False
     for field in ("documents", "document_items", "extra_notes", "activity"):
         values = item.get(field, [])
         if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
@@ -239,6 +274,54 @@ class EditValue(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class AddOpportunity(ModalScreen[tuple[str, dict] | None]):
+    BINDINGS = [Binding("escape", "dismiss", "Cancel"), Binding("ctrl+s", "save", "Save", priority=True)]
+
+    def compose(self):
+        with VerticalScroll(classes="dialog", id="opportunity-dialog"):
+            yield Label("Add opportunity", classes="dialog-title")
+            yield Label("Title")
+            yield Input(id="opportunity-title")
+            yield Label("Listing URL")
+            yield Input(placeholder="https://…", id="opportunity-url")
+            with Horizontal(id="opportunity-target"):
+                yield Select([(label, key) for key, label in CATEGORIES.items()],
+                             prompt="Category", id="opportunity-category")
+                yield Select([(label, key) for key, label in COUNTRIES.items()],
+                             prompt="Country", id="opportunity-country")
+            yield Label("Deadline (optional)")
+            yield Input(placeholder="YYYY-MM-DD", id="opportunity-deadline")
+            yield Label("Note (optional)")
+            yield TextArea(id="opportunity-note")
+            yield Static(id="opportunity-error", markup=False)
+            with Horizontal(classes="dialog-actions"):
+                yield Button("Cancel", id="opportunity-cancel")
+                yield Button("Save", id="opportunity-save", variant="success")
+
+    def on_mount(self) -> None:
+        self.query_one("#opportunity-title", Input).focus()
+
+    @on(Button.Pressed, "#opportunity-save")
+    def action_save(self) -> None:
+        fields = {field: self.query_one(f"#opportunity-{field}", Input).value.strip()
+                  for field in ("title", "url", "deadline")}
+        fields["deadline"] = fields["deadline"] or None
+        for field in ("category", "country"):
+            fields[field] = self.query_one(f"#opportunity-{field}", Select).value
+        key = f"manual:{uuid4()}"
+        try:
+            manual_listing(key, fields)
+        except ValueError as error:
+            self.query_one("#opportunity-error", Static).update(str(error))
+            return
+        note = self.query_one("#opportunity-note", TextArea).text.strip()
+        self.dismiss((key, {"stage": STAGES[0], "note": note, "manual_listing": fields}))
+
+    @on(Button.Pressed, "#opportunity-cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+
 class Applications(ModalScreen[None]):
     BINDINGS = [
         Binding("1,escape", "dismiss", "Discover", show=False), Binding("2", "section(2)", "Applications", show=False),
@@ -246,7 +329,9 @@ class Applications(ModalScreen[None]):
         Binding("4", "section(4)", "Sources", show=False),
         Binding("slash", "search", "Search"), Binding("f", "filter", "Filter", show=False),
         Binding("m", "move", "Move", tooltip="Move application to another stage"),
-        Binding("a", "application", "Application", show=False),
+        Binding("a", "add_opportunity", "Add opportunity", show=False),
+        Binding("a", "application('agenda')", "Open application", show=False),
+        Binding("d", "application('board')", "View details", show=False),
         Binding("n", "note", "Add note"), Binding("e", "edit_or_export('note')", "Edit note", show=False),
         Binding("e", "edit_or_export('calendar')", "Export .ics"),
         Binding("delete", "remove_note", "Remove note", show=False), Binding("ctrl+z", "undo", "Undo", show=False),
@@ -276,7 +361,10 @@ class Applications(ModalScreen[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "edit_or_export":
             return parameters == (("calendar" if self.agenda else "note"),)
-        if action in ("search", "move", "note", "remove_note", "archive", "archived", "interview", "lane"):
+        if action == "application":
+            return parameters == (("agenda" if self.agenda else "board"),)
+        if action in ("search", "move", "note", "remove_note", "archive", "archived", "interview", "lane",
+                      "add_opportunity"):
             return not self.agenda
         if action == "timezone":
             return self.agenda
@@ -290,10 +378,13 @@ class Applications(ModalScreen[None]):
         yield Navigation(3 if self.agenda else 2)
         with Horizontal(classes="tracking-toolbar"):
             yield Label("Deadline agenda" if self.agenda else "Applications", classes="page-title")
-            yield Button("Upcoming" if self.agenda else "Due this week", id="tracking-filter")
+            yield Button("Upcoming" if self.agenda else "Due this week", id="tracking-filter",
+                         compact=not self.agenda)
             if self.agenda:
                 yield Button("Timezone", id="tracking-zone")
                 yield Button("Export .ics", id="tracking-export")
+            else:
+                yield Button("Add new", id="tracking-add-opportunity", compact=True, tooltip="Add opportunity manually")
         if not self.agenda:
             yield Input(placeholder="Search applications…", id="tracking-search")
             with HorizontalScroll(id="application-board"):
@@ -348,11 +439,11 @@ class Applications(ModalScreen[None]):
             self.update_rows()
 
     def selected(self) -> Listing | None:
-        return self.app.listings.get(self.selection) if self.selection in self.app.tracked else None
+        return self.app.application_listing(self.selection) if self.selection in self.app.tracked else None
 
     def tracked_rows(self):
-        return [(listing, self.app.tracked[key]) for key, listing in self.app.listings.items()
-                if key in self.app.tracked and bool(self.app.tracked[key].get("archived")) == self.archived]
+        return [(listing, tracked) for listing, tracked in self.app.application_rows()
+                if bool(tracked.get("archived")) == self.archived]
 
     def update_rows(self) -> None:
         now = datetime.now(self.zone)
@@ -408,7 +499,8 @@ class Applications(ModalScreen[None]):
             self.fill(self.query_one(f"#lane-{index}", OptionList), options, self.selection, cards=True)
         self.query_one("#tracking-filter", Button).label = "Due this week ✓" if self.filtered else "Due this week"
         if not rows:
-            return "No archived applications." if self.archived else "Track a live listing from Discover to start."
+            return ("No archived applications." if self.archived else
+                    "Add an opportunity or track a listing from Discover.")
         return f"{len(visible)} shown · {len(rows)} {'archived' if self.archived else 'tracked'}"
 
     def update_agenda(self, rows, now: datetime) -> str:
@@ -722,8 +814,21 @@ class Applications(ModalScreen[None]):
             return
         self.notify(f"Calendar exported to {file.name}")
 
+    @on(Button.Pressed, "#tracking-add-opportunity")
+    def action_add_opportunity(self) -> None:
+        def save(result: tuple[str, dict] | None) -> None:
+            if result is None:
+                return
+            self.archived = self.filtered = False
+            self.query_one("#tracking-search", Input).value = ""
+            self.selection, record = result
+            self.app.update_tracking(self.selection, record, "Opportunity added")
+            self.focus_selection()
+
+        self.app.push_screen(AddOpportunity(), save)
+
     @on(Button.Pressed, "#tracking-application")
-    def action_application(self) -> None:
+    def action_application(self, context: str | None = None) -> None:
         if listing := self.selected():
             if self.agenda:
                 self.app.show_section(2, selection=listing.id)
