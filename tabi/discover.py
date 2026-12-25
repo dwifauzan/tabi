@@ -21,12 +21,12 @@ from textual.timer import Timer
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, RadioButton, RadioSet, SelectionList, Static, TextArea
 
 from .applications import (
-    MANUAL_SOURCE, STAGES, Applications, Choose, EditValue, documents_for, manual_listing, notes_for,
-    reminders_due, stage_name, valid_tracking,
+    MANUAL_SOURCE, STAGES, Applications, Choose, EditValue, documents_for, local_timezone, manual_listing,
+    notes_for, reminders_due, stage_name, valid_tracking,
 )
 from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, ShortcutHelp
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, ShortcutHelp, set_label
 from .network import RequestBudget
 from .rss import RSSCrawler, public_address, public_url, rss_id_prefix, rss_listing_link
 from .sources import DEMO_SOURCES, FIXTURE_BATCHES, Source, Sources, source_url
@@ -362,7 +362,7 @@ class Discover(App[None]):
         self.tracked: dict[str, dict] = {}
         self.compare_ids: list[str] = []
         self.tracking_undo: tuple[str, dict | None, bool] | None = None
-        self.agenda_timezone = "UTC"
+        self.agenda_timezone = local_timezone()
         self.remember_targets = True
         self.restore_state()
         if live:
@@ -501,9 +501,9 @@ class Discover(App[None]):
         if self.live:
             self.previous_visit = observation_time(state.get("last_live_visit")) or self.visit_started
         try:
-            self.agenda_timezone = ZoneInfo(state.get("agenda_timezone", "UTC")).key
+            self.agenda_timezone = ZoneInfo(state.get("agenda_timezone", self.agenda_timezone)).key
         except (ZoneInfoNotFoundError, TypeError, ValueError):
-            self.agenda_timezone = "UTC"
+            pass
         if remember:
             self.countries = set(COUNTRIES).intersection(countries) or self.countries
             self.categories = set(CATEGORIES).intersection(categories) or self.categories
@@ -670,7 +670,7 @@ class Discover(App[None]):
         today = date.today().isoformat()
         query = self.query_one("#search", Input).value.strip().casefold()
         self.rows = sorted(
-            (listing for listing in self.listings.values()
+            (listing for listing in map(self.application_listing, self.listings)
              if self.matches_targets(listing)
              and (not hide_expired or (listing.availability != "Closed" and (not listing.deadline or listing.deadline >= today)))
              and (not no_test or listing.language_test_required is False)
@@ -703,7 +703,7 @@ class Discover(App[None]):
         self.query_one("#all-view", Button).set_class(not self.saved_only and not self.new_only, "active-view")
         saved_button = self.query_one("#saved-view", Button)
         saved_button.set_class(self.saved_only, "active-view")
-        saved_button.label = f"Saved {len(self.bookmarks & self.listings.keys())}"
+        set_label(saved_button, f"Saved {len(self.bookmarks & self.listings.keys())}")
         self.query_one("#new-view", Button).set_class(self.new_only, "active-view")
         suffix = " · Enter for details" if self.rows else ""
         if self.new_only:
@@ -722,7 +722,7 @@ class Discover(App[None]):
 
     def update_empty_results(self, query: str) -> None:
         screen = self.default_screen
-        screen.query_one("#empty").display = not self.rows
+        screen.query_one("#results").set_class(not self.rows, "no-results")
         missing_sources = not self.matching_source_ids()
         if query:
             message = "No listings match this search."
@@ -758,7 +758,7 @@ class Discover(App[None]):
         self.query_one("#note-listing", Button).disabled = listing is None
         saved = self.query_one("#save-listing", Button)
         saved.disabled = listing is None
-        saved.label = "Saved" if listing and listing.id in self.bookmarks else "Save"
+        set_label(saved, "Saved" if listing and listing.id in self.bookmarks else "Save")
         self.query_one("#open-original", Button).display = bool(listing and listing.url and openable(listing.source_id, listing.url))
 
     @on(DataTable.RowSelected, "#listings")
@@ -884,7 +884,7 @@ class Discover(App[None]):
 
     def action_compare(self) -> None:
         if len(self.compare_ids) == 2:
-            self.push_screen(Compare([self.listings[key] for key in self.compare_ids]), self.finish_comparison)
+            self.push_screen(Compare([self.application_listing(key) for key in self.compare_ids]), self.finish_comparison)
         else:
             self.notify("Select two listings with Space to compare them.")
 
@@ -941,8 +941,11 @@ class Discover(App[None]):
         self.push_screen(EditValue("Add a personal note", context, multiline=True), save)
 
     def application_listing(self, key: str) -> Listing | None:
-        fields = self.tracked.get(key, {}).get("manual_listing")
-        return manual_listing(key, fields) if fields is not None else self.listings.get(key)
+        tracked = self.tracked.get(key, {})
+        fields = tracked.get("manual_listing")
+        listing = manual_listing(key, fields) if fields is not None else self.listings.get(key)
+        # Keep the user's date out of the listing cache, which each refresh replaces.
+        return replace(listing, deadline=tracked["deadline"]) if listing and tracked.get("deadline") else listing
 
     def application_rows(self):
         for key, tracked in self.tracked.items():
@@ -1077,7 +1080,7 @@ class Discover(App[None]):
     @on(Button.Pressed, "#refresh-listings")
     def action_crawl(self) -> None:
         if self.crawl_queue:
-            self.notify("Refresh in progress." if not self.crawl_paused else "Refresh paused. Resume in Sources.")
+            self.notify("Refresh in progress." if not self.crawl_paused else "Refresh paused. Press p to resume.")
             return
         self.start_target_refresh()
 
@@ -1140,7 +1143,8 @@ class Discover(App[None]):
         screen.query_one("#crawl-meter", ProgressBar).update(total=total or 1, progress=self.crawl_finished)
         screen.query_one("#crawl-progress", Static).update(message)
         screen.query_one("#crawl-sources", Button).display = show_sources
-        screen.query_one("#refresh-listings", Button).label = (
+        set_label(
+            screen.query_one("#refresh-listings", Button),
             "Refresh paused" if self.crawl_paused else "Refreshing…" if self.crawl_queue else "Refresh listings"
         )
         self.update_empty_results(screen.query_one("#search", Input).value.strip())
@@ -1281,7 +1285,7 @@ class Discover(App[None]):
             self.screen.update_rows()
         self.schedule_crawl()
 
-    def pause_crawl(self) -> None:
+    def action_pause_crawl(self) -> None:
         if not self.crawl_queue:
             return
         self.crawl_paused = not self.crawl_paused

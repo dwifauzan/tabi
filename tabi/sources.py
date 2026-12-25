@@ -13,7 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, ProgressBar, Select, Static
 
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
-from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, set_label
 from .rss import public_url
 
 if TYPE_CHECKING:
@@ -255,7 +255,7 @@ class Sources(ModalScreen[None]):
         total = finished + len(self.app.crawl_queue)
         self.query_one("#source-run-label", Label).update(f"{finished}/{total} finished" if total else "Ready")
         self.query_one("#source-run-meter", ProgressBar).update(total=total or 1, progress=finished)
-        self.query_one("#source-pause", Button).label = "Resume p" if self.app.crawl_paused else "Pause p"
+        set_label(self.query_one("#source-pause", Button), "Resume p" if self.app.crawl_paused else "Pause p")
         self.query_one("#source-pause", Button).disabled = not self.app.crawl_queue
         self.query_one("#source-stop", Button).disabled = not self.app.crawl_queue
         if self.follow_logs:
@@ -268,7 +268,7 @@ class Sources(ModalScreen[None]):
         run = self.query_one("#run-selected", Button)
         run.disabled = (source is None or not source.enabled or source.id in self.app.crawl_queue)
         error = self.app.source_errors.get(source.id) if source else None
-        run.label = "Retry selected r" if error else "Run selected r"
+        set_label(run, "Retry selected r" if error else "Run selected r")
         detail.display = source is not None
         if source is not None:
             summary = f"{source.name} · {COUNTRIES[source.country]} · {CATEGORIES[source.category]}"
@@ -390,7 +390,7 @@ class Sources(ModalScreen[None]):
 
     @on(Button.Pressed, "#source-pause")
     def action_pause(self) -> None:
-        self.app.pause_crawl()
+        self.app.action_pause_crawl()
 
     @on(Button.Pressed, "#source-stop")
     def action_stop(self) -> None:

@@ -1,13 +1,15 @@
+import os
 import unittest
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from textual.widgets import Input, OptionList, Select, SelectionList, Static, TextArea
 
-from tabi.applications import AgendaEvent, calendar_text, local_interview
+from tabi.applications import AgendaEvent, calendar_text, local_interview, local_timezone, valid_tracking
 from tabi.crawler import parse_grants
 from tabi.discover import Discover
 from tabi.state import save_state
@@ -29,7 +31,8 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.listing = existing_live_listing()
         self.key = self.listing.id
         save_state(self.path.with_name("listings.json"), {"listings": [asdict(self.listing)]})
-        save_state(self.path, {"tracked": {self.key: {"stage": "Saved", "note": "Existing note"}}})
+        save_state(self.path, {"agenda_timezone": "UTC",
+                               "tracked": {self.key: {"stage": "Saved", "note": "Existing note"}}})
 
     async def test_add_manual_opportunity_and_reopen_it_from_agenda(self):
         app = Discover(self.path, live=True)
@@ -166,6 +169,66 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.agenda_timezone, "Asia/Tokyo")
         self.assertEqual(restored.tracked[self.key]["interview_reminder"], 1)
 
+    async def test_set_deadline_drives_agenda_and_survives_refresh(self):
+        source = replace(self.listing, deadline=None)
+        save_state(self.path.with_name("listings.json"), {"listings": [asdict(source)]})
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.press("2", "t")
+            field = app.screen.query_one("#tracking-value", Input)
+            field.value = "2035-02-30"
+            await pilot.press("enter")
+            self.assertIn("YYYY-MM-DD", str(app.screen.query_one("#tracking-error", Static).render()))
+            field.value = "2035-03-01"
+            await pilot.press("enter", "u", "enter")
+            self.assertEqual(app.tracked[self.key]["deadline_reminder"], 0)
+            app.merge_listings(source.source_id, [replace(source, deadline="2035-02-01")])
+            app.screen.update_rows()
+            self.assertIn("Source deadline: 01 Feb 2035", str(app.screen.query_one("#tracking-detail", Static).render()))
+            await pilot.press("3")
+            event, = app.screen.events.values()
+            self.assertEqual(event.when, date(2035, 3, 1))
+            self.assertEqual(app.listings[self.key].deadline, "2035-02-01")
+        reopened = Discover(self.path, live=True)
+        self.assertEqual(reopened.application_listing(self.key).deadline, "2035-03-01")
+        async with reopened.run_test(size=(100, 32)) as pilot:
+            await pilot.press("2", "t")
+            reopened.screen.query_one("#tracking-value", Input).value = ""
+            await pilot.press("enter")
+            self.assertIsNone(reopened.application_listing(self.key).deadline)
+        self.assertFalse(valid_tracking(self.key, {"stage": "Saved", "note": "", "deadline": "soon"}))
+
+    async def test_manual_deadline_can_be_changed_and_removed(self):
+        key = "manual:one"
+        fields = {"title": "Manual", "url": "https://example.org/job", "category": "JOB", "country": "JP",
+                  "deadline": "2035-01-01"}
+        save_state(self.path, {"tracked": {key: {"stage": "Saved", "note": "", "manual_listing": fields}}})
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.press("2")
+            for value, expected in (("2035-02-02", "2035-02-02"), ("", None)):
+                await pilot.press("t")
+                app.screen.query_one("#tracking-value", Input).value = value
+                await pilot.press("enter")
+                self.assertEqual(app.application_listing(key).deadline, expected)
+
+    async def test_default_terminal_size_keeps_tabs_and_card_visible(self):
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("2")
+            await pilot.pause()
+            frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            for label in ("[2] Applications", "Add new", "Saved  1", "Preparing Docs  0", "A real-source"):
+                self.assertIn(label, frame)
+
+    async def test_changed_button_labels_are_not_cut_off(self):
+        app = Discover(self.path, live=True)
+        async with app.run_test(size=(110, 34)) as pilot:
+            for keys, label in ((("2", "f"), "Due this week ✓"), (("3", "f"), "All deadlines")):
+                await pilot.press(*keys)
+                await pilot.pause()
+                self.assertIn(label, "\n".join(row.text for row in app.screen._compositor.render_strips()))
+
     async def test_board_shows_four_document_rows_together(self):
         listing = replace(self.listing, documents="CV, Transcript, Portfolio, Reference letter")
         save_state(self.path.with_name("listings.json"), {"listings": [asdict(listing)]})
@@ -179,6 +242,16 @@ class ApplicationsFlowTest(unittest.IsolatedAsyncioTestCase):
 
 
 class CalendarTest(unittest.TestCase):
+    def test_new_users_start_in_their_local_timezone(self):
+        with patch.dict(os.environ, {"TZ": "Asia/Jakarta"}), TemporaryDirectory() as folder:
+            self.assertEqual(local_timezone(), "Asia/Jakarta")
+            path = Path(folder) / "user.json"
+            self.assertEqual(Discover(path).agenda_timezone, "Asia/Jakarta")
+            save_state(path, {"agenda_timezone": "UTC"})
+            self.assertEqual(Discover(path).agenda_timezone, "UTC")
+        with patch.dict(os.environ, {"TZ": "Not/AZone"}), patch("tabi.applications.Path.resolve", return_value="/etc/localtime"):
+            self.assertEqual(local_timezone(), "UTC")
+
     def test_same_day_interview_reminder_follows_agenda_timezone(self):
         tokyo = ZoneInfo("Asia/Tokyo")
         interview = datetime(2035, 5, 10, 9, tzinfo=tokyo)

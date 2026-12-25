@@ -5,8 +5,10 @@ from tempfile import TemporaryDirectory
 
 from textual.widgets import Checkbox, DataTable, Input, SelectionList, TextArea
 
+from tabi.applications import Applications
 from tabi.discover import Compare, Details, Discover, TargetPicker, Track
 from tabi.navigation import ShortcutHelp
+from tabi.sources import Sources
 
 
 class DiscoverTest(unittest.IsolatedAsyncioTestCase):
@@ -75,8 +77,24 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             app.query_one("#search", Input).value = "nothing-matches"
             await pilot.pause()
             self.assertTrue(app.query_one("#empty").display)
+            self.assertLess(app.query_one("#refresh-listings").region.y, app.query_one("#search").region.y)
+            self.assertLess(app.query_one("#search").region.y, app.query_one("#empty").region.y)
+            self.assertLessEqual(app.query_one("#clear-search").region.bottom, app.query_one("#result-count").region.y)
             self.assertTrue(await pilot.click("#clear-search"))
             self.assertTrue(app.rows)
+
+    async def test_every_shortcut_has_an_action_and_p_pauses(self):
+        for owner in (Discover, Applications, Sources, Details, Compare, Track, TargetPicker):
+            for binding in owner.BINDINGS:
+                target, name = (Discover, binding.action[4:]) if binding.action.startswith("app.") else (owner, binding.action)
+                name = name.split("(")[0]
+                self.assertTrue(hasattr(target, f"action_{name}"), f"{owner.__name__}: {binding.key}")
+        app = Discover(self.state_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("r", "p")
+            self.assertTrue(app.crawl_paused)
+            await pilot.press("p")
+            self.assertFalse(app.crawl_paused)
 
     async def test_targets_cancel_apply_and_repeat_crawl(self):
         app = Discover(self.state_path)

@@ -11,6 +11,13 @@ CRAWL_PROFILE_NAME = "global-east"
 SHORTCUTS = Binding("question_mark", "app.show_shortcuts", "Keys", key_display="?")
 
 
+def set_label(button: Button, label: str) -> None:
+    # Textual keeps the old button width when only the label changes.
+    if str(button.label) != label:
+        button.label = label
+        button.refresh(layout=True)
+
+
 class ShortcutHelp(ModalScreen[None]):
     BINDINGS = [Binding("escape,question_mark", "dismiss", "Close")]
 

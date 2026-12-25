@@ -82,7 +82,9 @@ DataTable > .datatable--header { background: $surface; color: $muted; }
 DataTable > .datatable--odd-row { background: $surface; }
 DataTable > .datatable--even-row { background: $background; }
 DataTable > .datatable--cursor { background: $selected; color: $sage; text-style: bold; }
-#empty { dock: top; height: auto; margin: 8 1 0 1; padding: 0 1; color: $muted; background: $background; }
+#empty { display: none; height: 1fr; margin: 0 1; padding: 0 1; color: $muted; }
+#results.no-results #empty { display: block; }
+#results.no-results #listings { height: 1; }
 #empty-message { height: auto; }
 #clear-search, #empty-sources { margin-top: 1; color: $sage; }
 #result-count { height: 1; padding: 0 1; color: $muted; }
@@ -218,6 +220,10 @@ Sources.short-sources #source-activity { height: 5; margin-top: 0; }
 #tracking-add-document { margin-top: 0; }
 #tracking-move, #deadline-detail #tracking-reminder { background: $selected; color: $sage; }
 #tracking-zone { max-width: 19; }
+Applications.compact-tracking .application-lane { width: 26; }
+Applications.short-tracking .navigation { margin: 0 1; }
+Applications.short-tracking #application-board { height: 9; margin-bottom: 0; }
+Applications.short-tracking #application-panels { height: 12; }
 .tracking-choices { height: auto; max-height: 12; }
 #tracking-value { margin: 1 0; }
 TextArea#tracking-value { height: 7; }

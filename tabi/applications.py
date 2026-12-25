@@ -1,6 +1,8 @@
+import os
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,13 +13,13 @@ from rich.text import Text
 from textual import on
 from textual.binding import Binding
 from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
-from textual.events import DescendantFocus
+from textual.events import DescendantFocus, Resize
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Select, SelectionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from .fixtures import CATEGORIES, COUNTRIES, Listing
-from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation
+from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, set_label
 from .rss import public_url
 
 
@@ -27,6 +29,26 @@ MANUAL_SOURCE = "manual"
 
 def stage_name(stage: str) -> str:
     return "Applied" if stage == "Submitted" else stage
+
+
+def local_timezone() -> str:
+    # shortcut: systems without /etc/localtime (Windows) start in UTC, until Tabi supports them.
+    system = str(Path("/etc/localtime").resolve()).partition("zoneinfo/")[2]
+    for name in (os.environ.get("TZ", "").lstrip(":"), system):
+        try:
+            if name:
+                return ZoneInfo(name).key
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            continue
+    return "UTC"
+
+
+def check_deadline(value: object) -> None:
+    try:
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("Enter a deadline in YYYY-MM-DD format.") from None
 
 
 def manual_listing(key: str, fields: object) -> Listing:
@@ -44,11 +66,7 @@ def manual_listing(key: str, fields: object) -> Listing:
     if not isinstance(country, str) or country not in COUNTRIES:
         raise ValueError("Choose a country.")
     if deadline is not None:
-        try:
-            if date.fromisoformat(deadline).isoformat() != deadline:
-                raise ValueError
-        except (ValueError, TypeError):
-            raise ValueError("Enter a deadline in YYYY-MM-DD format.") from None
+        check_deadline(deadline)
     listing = Listing(key, category, country, title, "Manually added", COUNTRIES[country], deadline,
                       "Check source", "", url=url, source_id=MANUAL_SOURCE)
     if not listing.title.strip():
@@ -63,6 +81,11 @@ def valid_tracking(key: str, item: object) -> bool:
     if "manual_listing" in item:
         try:
             manual_listing(key, item["manual_listing"])
+        except ValueError:
+            return False
+    if item.get("deadline") is not None:
+        try:
+            check_deadline(item["deadline"])
         except ValueError:
             return False
     for field in ("documents", "document_items", "extra_notes", "activity"):
@@ -337,6 +360,7 @@ class Applications(ModalScreen[None]):
         Binding("delete", "remove_note", "Remove note", show=False), Binding("ctrl+z", "undo", "Undo", show=False),
         Binding("o", "original", "Original listing", show=False), Binding("x", "archive", "Archive", show=False),
         Binding("v", "archived", "Archived", show=False), Binding("i", "interview", "Interview", show=False),
+        Binding("t", "deadline", "Set deadline", show=False),
         Binding("u", "reminder", "Reminder"), Binding("z", "timezone", "Timezone", show=False),
         Binding("h", "lane(-1)", "Left lane", show=False), Binding("l", "lane(1)", "Right lane", show=False),
         Binding("j", "item(1)", "Next", show=False), Binding("k", "item(-1)", "Previous", show=False),
@@ -363,7 +387,7 @@ class Applications(ModalScreen[None]):
             return parameters == (("calendar" if self.agenda else "note"),)
         if action == "application":
             return parameters == (("agenda" if self.agenda else "board"),)
-        if action in ("search", "move", "note", "remove_note", "archive", "archived", "interview", "lane",
+        if action in ("search", "move", "note", "remove_note", "archive", "archived", "interview", "deadline", "lane",
                       "add_opportunity"):
             return not self.agenda
         if action == "timezone":
@@ -403,6 +427,7 @@ class Applications(ModalScreen[None]):
                     with Horizontal(classes="note-actions"):
                         yield Button("Deadline agenda", id="tracking-agenda", compact=True)
                         yield Button("Reminder", id="tracking-reminder", compact=True)
+                    yield Button("Set deadline", id="tracking-deadline", compact=True)
                     yield Button("Set interview date", id="tracking-interview", compact=True)
                 with Vertical(classes="tracking-panel pane"):
                     yield Label("Documents", id="documents-label", classes="section-title")
@@ -433,6 +458,10 @@ class Applications(ModalScreen[None]):
         self.update_rows()
         self.focus_selection()
         self.set_interval(60, self.update_rows)
+
+    def on_resize(self, event: Resize) -> None:
+        self.set_class(event.size.width < 100, "compact-tracking")
+        self.set_class(event.size.height < 32, "short-tracking")
 
     def on_screen_resume(self) -> None:
         if self.query_one_optional("#tracking-summary") is not None:
@@ -497,7 +526,7 @@ class Applications(ModalScreen[None]):
                 options.append(Option(title, id=listing.id))
             self.query_one(f"#lane-label-{index}", Label).update(f"{stage_name(stage)}  {len(options)}")
             self.fill(self.query_one(f"#lane-{index}", OptionList), options, self.selection, cards=True)
-        self.query_one("#tracking-filter", Button).label = "Due this week ✓" if self.filtered else "Due this week"
+        set_label(self.query_one("#tracking-filter", Button), "Due this week ✓" if self.filtered else "Due this week")
         if not rows:
             return ("No archived applications." if self.archived else
                     "Add an opportunity or track a listing from Discover.")
@@ -526,8 +555,8 @@ class Applications(ModalScreen[None]):
                            Text(event.kind + (" · Reminder set" if event.reminder is not None else ""), style="#b0bdb4"))
             options.append(Option(prompt, id=event.key))
         self.fill(self.query_one("#deadline-list", OptionList), options, self.event_key, cards=True)
-        self.query_one("#tracking-filter", Button).label = "Upcoming" if self.filtered else "All deadlines"
-        self.query_one("#tracking-zone", Button).label = str(self.zone)
+        set_label(self.query_one("#tracking-filter", Button), "Upcoming" if self.filtered else "All deadlines")
+        set_label(self.query_one("#tracking-zone", Button), str(self.zone))
         urgent = sum(event.local_date(self.zone) <= now.date() + timedelta(days=3) for event in upcoming)
         due = reminders_due(rows, now)
         if not events:
@@ -541,12 +570,16 @@ class Applications(ModalScreen[None]):
             tracked = self.app.tracked[listing.id]
             detail = Text(stage_name(tracked["stage"]) + "\n", style="#c4d8af")
             detail.append(f"{listing.title}\n", style="bold #efe7da")
+            source = self.app.listings.get(listing.id)
+            if source and source.deadline and source.deadline != listing.deadline:
+                detail.append(f"Source deadline: {date.fromisoformat(source.deadline):%d %b %Y}\n", style="#e3b7ba")
             if self.agenda:
                 event = self.events.get(self.event_key)
                 if event:
                     detail.append(f"{event.label(self.zone)}\n{event.kind}\n\n", style="#e2c99e")
                     if not isinstance(event.when, datetime):
-                        detail.append("The source lists a date only.\n", style="#b0bdb4")
+                        detail.append("You set this date.\n" if tracked.get("deadline") else "The source lists a date only.\n",
+                                      style="#b0bdb4")
                     else:
                         detail.append(f"Your view: {self.zone}\n", style="#b0bdb4")
                     docs = documents_for(listing, tracked)
@@ -586,7 +619,7 @@ class Applications(ModalScreen[None]):
         self.fill(note_list, [Option(Text(note), id=str(i)) for i, note in enumerate(notes)],
                   str(previous) if previous is not None else None)
         self.query_one("#tracking-activity", Static).update("\n".join(tracked.get("activity", [])[:6]) or "No activity yet.")
-        for id in ("tracking-move", "tracking-interview", "tracking-note", "tracking-edit-note", "tracking-remove-note",
+        for id in ("tracking-move", "tracking-deadline", "tracking-interview", "tracking-note", "tracking-edit-note", "tracking-remove-note",
                    "tracking-original", "tracking-archive", "tracking-agenda", "tracking-reminder", "tracking-add-document"):
             self.query_one(f"#{id}", Button).disabled = listing is None or (id in ("tracking-edit-note", "tracking-remove-note") and not notes)
         self.query_one("#tracking-archive", Button).label = "Restore" if self.archived else "Archive"
@@ -746,6 +779,27 @@ class Applications(ModalScreen[None]):
             Choose("Remove this note?", notes[index], ("Keep note", "Remove note"), destructive="Remove note"), remove
         )
 
+    @on(Button.Pressed, "#tracking-deadline")
+    def action_deadline(self) -> None:
+        if self.agenda or not (listing := self.selected()):
+            return
+        tracked = self.app.tracked[listing.id]
+        manual = tracked.get("manual_listing")
+
+        def check(value: str) -> None:
+            if value:
+                check_deadline(value)
+
+        def save(value: str | None) -> None:
+            if value is not None and value != (listing.deadline or ""):
+                deadline = value or None
+                changes = {"manual_listing": manual | {"deadline": deadline}} if manual else {"deadline": deadline}
+                self.app.update_tracking(listing.id, changes, "Deadline set" if deadline else "Deadline cleared")
+
+        clear = "remove it" if manual else "use the source's date"
+        self.app.push_screen(EditValue("Application deadline", f"YYYY-MM-DD. Clear the field to {clear}.",
+                                       listing.deadline or "", validate=check), save)
+
     @on(Button.Pressed, "#tracking-interview")
     def action_interview(self) -> None:
         if self.agenda or not (listing := self.selected()):
@@ -776,7 +830,7 @@ class Applications(ModalScreen[None]):
         event = self.events.get(self.event_key) if self.agenda else next(iter(tracked_events(
             listing, self.app.tracked[listing.id])), None)
         if not event:
-            self.notify("Record a deadline or interview before setting a reminder.")
+            self.notify("Press t to set a deadline or i to set an interview first.")
             return
         choices = {"On the day": 0, "1 day before": 1, "3 days before": 3, "7 days before": 7, "Remove reminder": None}
         field = "interview_reminder" if event.kind == "Interview" else "deadline_reminder"
