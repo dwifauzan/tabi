@@ -634,8 +634,8 @@ class Discover(App[None]):
         self.refresh_results(rebuild_columns=True)
 
     def update_targets(self) -> None:
-        destinations = [f"{'[x]' if code in self.countries else '[ ]'} {name}"
-                        for code, name in COUNTRIES.items()]
+        # Only the chosen ones, so a longer country list does not push the filters off screen.
+        destinations = [f"[x] {name}" for code, name in COUNTRIES.items() if code in self.countries]
         categories = [f"{'[x]' if code in self.categories else '[ ]'} {name}"
                       for code, name in CATEGORIES.items()]
         self.query_one("#target-list", Static).update(

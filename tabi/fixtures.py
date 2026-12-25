@@ -2,7 +2,8 @@ from dataclasses import dataclass, field
 
 
 COUNTRIES = {"JP": "Japan", "KR": "South Korea", "DE": "Germany", "Remote": "Remote",
-             "GB": "United Kingdom", "CH": "Switzerland"}
+             "GB": "United Kingdom", "CH": "Switzerland", "ID": "Indonesia", "KH": "Cambodia",
+             "VN": "Vietnam", "AU": "Australia"}
 CATEGORIES = {"JOB": "Jobs", "SCH": "Scholarships", "INT": "Internships", "GRT": "Grants"}
 
 # Rich treats markup and terminal control characters separately. Keep ordinary line breaks in descriptions.

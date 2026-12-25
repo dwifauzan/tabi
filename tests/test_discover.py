@@ -53,11 +53,13 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sidebar_labels_and_deadline_column_fit_after_resize(self):
         app = Discover(self.state_path)
+        app.countries.add("GB")
         async with app.run_test(size=(144, 44)) as pilot:
             await pilot.resize_terminal(120, 36)
             frame = "\n".join(line.text for line in app.screen._compositor.render_strips())
             for label in ("United Kingdom", "Hide expired  x", "No language test  l"):
                 self.assertIn(label, frame)
+            self.assertNotIn("Switzerland", frame)
             table = app.query_one("#listings", DataTable)
             self.assertLessEqual(table.virtual_size.width, table.scrollable_content_region.width)
 

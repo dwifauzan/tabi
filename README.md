@@ -72,6 +72,8 @@ Choose **New** in Discover to see listings first found since you last opened liv
 
 Check the original listing for current availability, eligibility, and dates.
 
+South Korea, Remote, Indonesia, Cambodia, Vietnam, and Australia are available as destinations but have no built-in live source yet. Add an RSS or Atom feed to get listings for them.
+
 ### Add an RSS or Atom source
 
 1. Open **Sources** with `4` and press `a`. Choose **RSS / Atom feed**, enter the exact public feed URL, and pick a country and category.
