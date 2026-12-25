@@ -287,7 +287,7 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
             path = Path(folder) / "user.json"
             save_state(path.with_name("sources-live.json"), {"sources": [asdict(LIVE_SOURCES[GRANTS_ID])]})
             app = Discover(path, live=True)
-            self.assertEqual(set(app.sources), set(LIVE_FEEDS))
+            self.assertEqual(set(app.sources), set(LIVE_SOURCES))
             jobs, scholarship, internship = additional_listings()
             for listing in (jobs, scholarship, internship):
                 app.crawlers[listing.source_id].crawl = lambda *_, listing=listing: [listing]

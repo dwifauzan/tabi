@@ -35,6 +35,13 @@ from .state import load_state, save_state
 
 LIVE_SOURCES = {key: Source(key, feed.name, feed.origin + feed.entries[0], feed.country, feed.category)
                 for key, feed in LIVE_FEEDS.items()}
+# RSS sources use their URL as the ID, so one the user already added is not duplicated.
+LIVE_SOURCES |= {url: Source(url, name, url, country, category) for url, name, country, category in (
+    ("https://indbeasiswa.com/feed", "INDBeasiswa", "ID", "SCH"),
+    ("https://beasiswa.id/feed/", "Beasiswa.id", "ID", "SCH"),
+    ("https://www.cambodiajobs.biz/feeds/posts/default/-/Cambodia%20Jobs", "Cambodia Jobs", "KH", "JOB"),
+    ("https://www.scholars4dev.com/category/country/australia-scholarships/feed/", "Scholars4Dev Australia", "AU", "SCH"),
+)}
 UNTRACKED_CACHE_LIMIT = 2000
 UNTRACKED_CACHE_BYTES = 16 * 1024 * 1024
 
@@ -406,7 +413,7 @@ class Discover(App[None]):
                 raise ValueError("Expected a listings array")
             listings = [Listing(**record) for record in records]
             for listing in listings:
-                source = LIVE_SOURCES.get(listing.source_id)
+                source = LIVE_SOURCES[listing.source_id] if listing.source_id in LIVE_FEEDS else None
                 if (not isinstance(listing.url, str) or not openable(listing.source_id, listing.url)
                         or listing.country not in COUNTRIES or listing.category not in CATEGORIES
                         or (source is not None and (listing.country, listing.category) != (source.country, source.category))
@@ -420,7 +427,7 @@ class Discover(App[None]):
                 deadline_text(listing)
             cache = {}
             for listing in listings:
-                if listing.source_id not in LIVE_SOURCES:
+                if listing.source_id not in LIVE_FEEDS:
                     legacy_prefix = f"{listing.source_id}:"
                     if listing.id.startswith(legacy_prefix):
                         entry = listing.id[len(legacy_prefix):]
@@ -445,7 +452,7 @@ class Discover(App[None]):
         # The cache retains the entry ID, so an interrupted save can retry the preference migration.
         candidates: dict[str, list[str]] = {}
         for listing in self.listings.values():
-            if listing.source_id in LIVE_SOURCES:
+            if listing.source_id in LIVE_FEEDS:
                 continue
             prefix = rss_id_prefix(listing.source_id)
             if listing.id.startswith(prefix):
@@ -1015,6 +1022,8 @@ class Discover(App[None]):
                     raise ValueError("Invalid live source catalog")
                 for key, source in LIVE_SOURCES.items():
                     if key in restored:
+                        if key not in LIVE_FEEDS:
+                            continue  # Keep the country and category the user chose for this feed.
                         restored[key] = replace(source, enabled=restored[key].enabled)
                     elif key not in previous_catalog:
                         restored[key] = source

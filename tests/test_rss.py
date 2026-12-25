@@ -8,11 +8,11 @@ from unittest.mock import patch
 
 from textual.widgets import Input, Select
 
-from tabi.crawler import CrawlError
-from tabi.discover import Discover
+from tabi.crawler import LIVE_FEEDS, CrawlError
+from tabi.discover import LIVE_SOURCES, Discover
 from tabi.network import RequestBudget
-from tabi.rss import RSSCrawler, parse_feed, public_address, rss_id_prefix
-from tabi.sources import Source
+from tabi.rss import RSSCrawler, parse_feed, public_address, public_url, rss_id_prefix
+from tabi.sources import Source, source_url
 from tabi.state import save_state
 
 
@@ -69,6 +69,24 @@ class FeedTest(unittest.TestCase):
 
 
 class LiveFeedTest(unittest.IsolatedAsyncioTestCase):
+    def test_built_in_feeds_keep_a_users_existing_copy(self):
+        feeds = [source for key, source in LIVE_SOURCES.items() if key not in LIVE_FEEDS]
+        self.assertTrue(feeds)
+        for source in feeds:
+            self.assertEqual((source.id, source_url(source.url)), (source.url, source.url))
+            self.assertTrue(public_url(source.url))
+        mine = replace(feeds[0], name="Mine", category="GRT", enabled=False)
+        item, = parse_feed(ATOM, mine, mine.url)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "user.json"
+            save_state(path.with_name("sources-live.json"), {"sources": [asdict(mine)], "catalog": list(LIVE_FEEDS)})
+            save_state(path.with_name("listings.json"), {"listings": [asdict(item)]})
+            app = Discover(path, live=True)
+            self.assertEqual(app.sources[mine.id], mine)
+            self.assertEqual(app.sources[feeds[1].id], feeds[1])
+            self.assertFalse(app.listing_error)
+            self.assertEqual(list(app.listings), [item.id])
+
     async def test_add_feed_runs_and_keeps_listing_after_removal(self):
         def crawl(crawler, *_):
             return parse_feed(ATOM, crawler.source, FEED_URL)

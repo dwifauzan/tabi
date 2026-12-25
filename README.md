@@ -68,11 +68,14 @@ Choose **New** in Discover to see listings first found since you last opened liv
 | Jobs | Japan | [Japan Dev](https://japan-dev.com/). Jobs featured on the homepage, with employer, location, and original listing links. |
 | Internships | Japan | [METI Japan Internship Program](https://internshipprogram.go.jp/english/). One programme entry with the applicant deadline and closed status when explicitly published. |
 | Internships | Switzerland | [CERN Careers](https://careers.cern/jobs/?job-search=internship). Explicit short-term internship vacancies. |
+| Scholarships | Indonesia | [INDBeasiswa](https://indbeasiswa.com/) and [Beasiswa.id](https://beasiswa.id/) RSS feeds. Recent posts, in Indonesian. |
+| Jobs | Cambodia | [Cambodia Jobs](https://www.cambodiajobs.biz/) Atom feed. Recent job posts, with the deadline in the title. |
+| Scholarships | Australia | [Scholars4Dev](https://www.scholars4dev.com/category/country/australia-scholarships/) RSS feed. May include closed programmes and a few outside Australia. |
 | Grants | United Kingdom | [GOV.UK Find a grant](https://www.find-government-grants.service.gov.uk/grants). Up to three result pages under the [published terms and licence](https://www.find-government-grants.service.gov.uk/info/terms-and-conditions). |
 
 Check the original listing for current availability, eligibility, and dates.
 
-South Korea, Remote, Indonesia, Cambodia, Vietnam, and Australia are available as destinations but have no built-in live source yet. Add an RSS or Atom feed to get listings for them.
+South Korea, Remote, and Vietnam are available as destinations but have no built-in live source yet. Add an RSS or Atom feed to get listings for them.
 
 ### Add an RSS or Atom source
 
