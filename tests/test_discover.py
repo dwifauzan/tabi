@@ -170,6 +170,19 @@ class DiscoverTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.bookmarks, {"hikari"})
             self.assertEqual(self.state_path.read_text(encoding="utf-8"), "{incomplete")
 
+    async def test_enter_in_country_search_moves_to_the_list_before_applying(self):
+        app = Discover(self.state_path)
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.press("c", "shift+tab", *"zzz", "enter")
+            self.assertEqual(app.focused.id, "country-search")
+            await pilot.press("ctrl+u", *"united", "enter")
+            self.assertIsInstance(app.screen, TargetPicker)
+            self.assertFalse(app.crawl_queue)
+            self.assertEqual(app.focused.id, "countries")
+            await pilot.press("space", "enter")
+            self.assertIs(app.screen, app.default_screen)
+            self.assertIn("GB", app.countries)
+
     async def test_country_search_and_tracking_tabs(self):
         app = Discover(self.state_path)
         async with app.run_test(size=(80, 30)) as pilot:

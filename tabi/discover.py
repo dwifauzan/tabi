@@ -184,6 +184,12 @@ class TargetPicker(ModalScreen[tuple[set[str], set[str], bool] | None]):
         if self.focused is self.query_one("#cancel-targets", Button):
             self.action_cancel()
             return
+        if self.focused is self.query_one("#country-search", Input):
+            matches = self.query_one("#countries", SelectionList)
+            if matches.option_count:
+                matches.highlighted = 0
+                matches.focus()
+            return
         countries = self.selected_countries()
         categories = set(self.query_one("#categories", SelectionList).selected)
         if countries and categories:
