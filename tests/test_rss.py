@@ -6,10 +6,10 @@ from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
-from textual.widgets import Input, Select
+from textual.widgets import DataTable, Input, Select
 
-from tabi.crawler import LIVE_FEEDS, CrawlError
-from tabi.discover import LIVE_SOURCES, Discover
+from tabi.crawler import GRANTS_ID, JOBS_ID, LIVE_FEEDS, CrawlError, source_trust
+from tabi.discover import LIVE_SOURCES, Discover, listing_details
 from tabi.network import RequestBudget
 from tabi.rss import RSSCrawler, parse_feed, public_address, public_url, rss_id_prefix
 from tabi.sources import Source, source_url
@@ -86,6 +86,29 @@ class LiveFeedTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.sources[feeds[1].id], feeds[1])
             self.assertFalse(app.listing_error)
             self.assertEqual(list(app.listings), [item.id])
+
+    async def test_feeds_are_marked_unverified_and_hidden_by_the_official_filter(self):
+        feed = Source(FEED_URL, "Jobs", FEED_URL, "GB", "GRT")
+        item, = parse_feed(ATOM, feed, FEED_URL)
+        grant = replace(item, id="grant", source_id=GRANTS_ID, url="https://www.find-government-grants.service.gov.uk/grants/a")
+        self.assertEqual([source_trust(key) for key in (GRANTS_ID, JOBS_ID, FEED_URL, "manual", None)],
+                         ["Official", "Job board", "Unverified", "Unverified", None])
+        self.assertIn("Never pay to apply", listing_details(item, False).plain)
+        self.assertNotIn("Never pay to apply", listing_details(grant, False).plain)
+        with TemporaryDirectory() as folder:
+            app = Discover(Path(folder) / "user.json", live=True)
+            app.listings = {listing.id: listing for listing in (item, grant)}
+            async with app.run_test(size=(132, 36)) as pilot:
+                self.assertEqual(len(app.rows), 2)
+                self.assertIn("Unverified", app.query_one("#listings", DataTable).get_row(item.id)[1].plain)
+                await pilot.press("space", "down", "space", "v")
+                columns = [str(column.content) for column in app.screen.query(".comparison-item")]
+                self.assertEqual({trust for trust in ("Official", "Unverified") for text in columns
+                                  if f"Source trust\n{trust}\n" in text}, {"Official", "Unverified"})
+                await pilot.press("escape")
+                await pilot.press("f")
+                await pilot.pause()
+                self.assertEqual([row.id for row in app.rows], ["grant"])
 
     async def test_add_feed_runs_and_keeps_listing_after_removal(self):
         def crawl(crawler, *_):

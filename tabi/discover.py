@@ -24,7 +24,7 @@ from .applications import (
     MANUAL_SOURCE, STAGES, Applications, Choose, EditValue, documents_for, local_timezone, manual_listing,
     notes_for, reminders_due, stage_name, valid_tracking,
 )
-from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link
+from .crawler import GRANTS_ID, LIVE_FEEDS, CrawlCancelled, CrawlError, SourceCrawler, listing_link, source_trust
 from .fixtures import CATEGORIES, COUNTRIES, CRAWL_LISTINGS, LISTINGS, Listing
 from .navigation import CRAWL_PROFILE_NAME, SHORTCUTS, Navigation, ShortcutHelp, set_label
 from .network import RequestBudget
@@ -82,6 +82,10 @@ def listing_details(listing: Listing, saved: bool, tracked: dict[str, str] | Non
     text = Text(heading, style="#e3b7ba")
     text.append(f"\n\n{listing.title}\n", style="bold #efe7da")
     text.append(f"{listing.organization}\n{listing.location}\n\n", style="#b0bdb4")
+    if trust := source_trust(listing.source_id):
+        text.append(f"Source trust  {trust}\n", style="#e2c99e" if trust == "Unverified" else "#b0bdb4")
+        if trust == "Unverified":
+            text.append("Confirm on the organization's own website. Never pay to apply.\n\n", style="bold #e2c99e")
     text.append(f"Apply by  {deadline_text(listing)}\n", style="#b0bdb4")
     if listing.last_seen:
         seen = datetime.fromisoformat(listing.last_seen).astimezone()
@@ -262,6 +266,9 @@ class Compare(ModalScreen[tuple[str, Listing] | None]):
                 for index, listing in enumerate(self.listings):
                     text = Text(listing.title, style="bold #c4d8af")
                     text.append(f"\n{listing.organization}\n{listing.location}\n\n")
+                    if trust := source_trust(listing.source_id):
+                        text.append("Source trust\n", style="#e3b7ba")
+                        text.append(f"{trust}\n\n", style="bold #e2c99e" if trust == "Unverified" else "")
                     text.append("Funding / pay\n", style="#e3b7ba")
                     text.append(f"{listing.compensation}\n\n")
                     text.append("Apply by\n", style="#e3b7ba")
@@ -351,6 +358,7 @@ class Discover(App[None]):
         Binding("p", "pause_crawl", "Pause / resume", show=False),
         Binding("x", "toggle_filter('hide-expired')", "Hide expired", show=False),
         Binding("l", "toggle_filter('no-language-test')", "No language test", show=False),
+        Binding("f", "toggle_filter('official-only')", "Official sources only", show=False),
         Binding("d", "track", "Edit checklist or note", show=False),
         Binding("escape", "clear_search", "Clear search", show=False),
         Binding("q", "quit", "Quit", show=False),
@@ -561,6 +569,7 @@ class Discover(App[None]):
                 yield Label("Deadline", classes="section-title")
                 yield Checkbox("Hide expired  x", compact=True, id="hide-expired")
                 yield Checkbox("No language test  l", compact=True, id="no-language-test")
+                yield Checkbox("Official only  f", compact=True, id="official-only")
                 yield Label("Your applications", classes="section-title")
                 yield Static(id="tracked-summary", markup=False)
                 yield Label(f"Profile · {CRAWL_PROFILE_NAME}", classes="profile-name")
@@ -680,6 +689,7 @@ class Discover(App[None]):
         selected = self.selected_listing()
         hide_expired = self.query_one("#hide-expired", Checkbox).value
         no_test = self.query_one("#no-language-test", Checkbox).value
+        official = self.query_one("#official-only", Checkbox).value
         today = date.today().isoformat()
         query = self.query_one("#search", Input).value.strip().casefold()
         self.rows = sorted(
@@ -687,6 +697,7 @@ class Discover(App[None]):
              if self.matches_targets(listing)
              and (not hide_expired or (listing.availability != "Closed" and (not listing.deadline or listing.deadline >= today)))
              and (not no_test or listing.language_test_required is False)
+             and (not official or source_trust(listing.source_id) == "Official")
              and (not self.saved_only or listing.id in self.bookmarks)
              and (not self.new_only or self.is_new(listing))
              and query in f"{listing.title} {listing.organization} {listing.description}".casefold()),
@@ -704,6 +715,8 @@ class Discover(App[None]):
             marker = "✓ " if listing.id in self.compare_ids else ""
             title = Text(marker + listing.title, overflow="ellipsis", no_wrap=True)
             status = "Not seen · " if listing.not_seen else "New · " if self.is_new(listing) else ""
+            if source_trust(listing.source_id) == "Unverified":
+                status = "Unverified · " + status
             title.append(f"\n{status}{listing.organization}", style="#b0bdb4")
             code = listing.category + ("*" if listing.id in self.bookmarks else "")
             cells = [code, title]
@@ -721,9 +734,10 @@ class Discover(App[None]):
         suffix = " · Enter for details" if self.rows else ""
         if self.new_only:
             suffix = " · Since last visit" + suffix
-        if hide_expired or no_test:
+        if hide_expired or no_test or official:
             suffix = " · " + " · ".join(label for enabled, label in (
-                (hide_expired, "Expired hidden"), (no_test, "No language test")) if enabled)
+                (hide_expired, "Expired hidden"), (no_test, "No language test"),
+                (official, "Official only")) if enabled)
         if self.compare_ids:
             suffix = f" · {len(self.compare_ids)}/2 selected · v compare"
         self.query_one("#result-count", Label).update(f"{len(self.rows)} matches{suffix}")
@@ -846,7 +860,7 @@ class Discover(App[None]):
         self.push_screen(TargetPicker(self.countries, self.categories, self.remember_targets, self.sources.values()),
                          self.apply_targets)
 
-    @on(Checkbox.Changed, "#hide-expired, #no-language-test")
+    @on(Checkbox.Changed, "#hide-expired, #no-language-test, #official-only")
     def filter_changed(self) -> None:
         self.refresh_results()
 

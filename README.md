@@ -52,7 +52,7 @@ Press `?` on any main screen to open its full shortcut list.
 | `a`, `Ctrl+S`, `u` | Edit a listing's stage and note, save the tracking form, or undo the last tracking change |
 | `n` | Add a note to the selected listing. Saving a note for a new listing tracks it in Preparing Docs. |
 | `1`–`4` | Switch between Discover, Applications, Agenda, and Sources |
-| `x`, `l`, `p` | Toggle expired listings, show listings with a confirmed no-language-test requirement, or pause/resume the crawl |
+| `x`, `l`, `f`, `p` | Toggle expired listings, show listings with a confirmed no-language-test requirement, show official sources only, or pause/resume the crawl |
 
 ## Live sources and offline demo
 
@@ -74,6 +74,16 @@ Choose **New** in Discover to see listings first found since you last opened liv
 | Grants | United Kingdom | [GOV.UK Find a grant](https://www.find-government-grants.service.gov.uk/grants). Up to three result pages under the [published terms and licence](https://www.find-government-grants.service.gov.uk/info/terms-and-conditions). |
 
 Check the original listing for current availability, eligibility, and dates.
+
+### Source trust
+
+Tabi does not check whether a listing is genuine. Listing details and the Compare screen show who runs its source:
+
+- **Official**: the organization publishes its own programmes (GOV.UK, Commonwealth Scholarship Commission, Study in Japan, METI, CERN).
+- **Job board**: employers write the posts (Arbeitnow, Japan Dev).
+- **Unverified**: RSS and Atom feeds, including the built-in ones, and opportunities you add yourself. These are also marked in the results list.
+
+Before applying to an unverified listing, find it on the organization's own website and never pay to apply. Press `f` in Discover to show official sources only.
 
 South Korea, Remote, and Vietnam are available as destinations but have no built-in live source yet. Add an RSS or Atom feed to get listings for them.
 

@@ -50,11 +50,13 @@ class LiveFeed:
     content_type: str = "text/html"
     max_bytes: int = MAX_BYTES
     max_pages: int = MAX_PAGES
+    trust: str = "Unverified"
 
 
 LIVE_FEEDS = {
     GRANTS_ID: LiveFeed(
-        GRANTS_NAME, "GB", "GRT", GRANTS_ORIGIN, ("/grants",), r"/grants/[\w-]+/?"
+        GRANTS_NAME, "GB", "GRT", GRANTS_ORIGIN, ("/grants",), r"/grants/[\w-]+/?",
+        trust="Official",
     ),
     JOBS_ID: LiveFeed(
         "Arbeitnow Germany",
@@ -66,6 +68,7 @@ LIVE_FEEDS = {
         "application/json",
         max_bytes=4 * 1024 * 1024,
         max_pages=1,
+        trust="Job board",
     ),
     SCHOLARSHIPS_ID: LiveFeed(
         "Commonwealth Scholarship Commission",
@@ -78,6 +81,7 @@ LIVE_FEEDS = {
             "/scholarships/commonwealth-phd-scholarships-for-least-developed-countries-and-vulnerable-states/",
         ),
         r"/scholarships/[\w-]+/?",
+        trust="Official",
     ),
     INTERNSHIPS_ID: LiveFeed(
         "CERN Short-Term Internships",
@@ -86,6 +90,7 @@ LIVE_FEEDS = {
         "https://careers.cern",
         ("/jobs/?job-search=internship",),
         r"/jobs/short-term-internship-[\w-]+/?",
+        trust="Official",
     ),
     JAPAN_SCHOLARSHIPS_ID: LiveFeed(
         "Study in Japan",
@@ -97,6 +102,7 @@ LIVE_FEEDS = {
             "/en/planning/scholarships/jasso-scholarships/",
         ),
         r"/en/planning/scholarships/(?:mext|jasso)-scholarships/?",
+        trust="Official",
     ),
     JAPAN_DEV_ID: LiveFeed(
         "Japan Dev",
@@ -105,6 +111,7 @@ LIVE_FEEDS = {
         "https://japan-dev.com",
         ("/",),
         r"/jobs/[\w-]+/[\w-]+/?",
+        trust="Job board",
     ),
     METI_ID: LiveFeed(
         "METI Japan Internship Program",
@@ -113,6 +120,7 @@ LIVE_FEEDS = {
         "https://internshipprogram.go.jp",
         ("/english/",),
         r"/english/",
+        trust="Official",
     ),
 }
 
@@ -162,6 +170,13 @@ class TimedHTTPS(HTTPSHandler):
             request,
             context=self._context,
         )
+
+
+def source_trust(source_id: str | None) -> str | None:
+    """Say who runs the source, not whether a listing is genuine. Demo listings have no source."""
+    if source_id is None:
+        return None
+    return LIVE_FEEDS[source_id].trust if source_id in LIVE_FEEDS else "Unverified"
 
 
 def listing_link(source_id: str | None, url: str, origin: str | None = None) -> bool:
